@@ -216,85 +216,113 @@ for (const where of Object.keys(STALLS)) {
   });
 }
 
-/**
- * Hold the first rename, whether it is made through `node:fs/promises` or the callback `node:fs`,
- * until released or failed. `second` is true once another rename has been asked for.
- */
+/** Hold the first rename until released or failed; `count` is how many have been asked for. */
 function stallFirstRename() {
   const stuck = gate();
-  const seen = { second: false };
-  let count = 0;
-  const hold = async () => {
-    count += 1;
-    if (count > 1) { seen.second = true; return; }
-    await stuck.wait();
-  };
-  const undoPromise = patch('rename', (rename) => async (...args) => { await hold(); return rename(...args); });
-  const rename = fs.rename;
-  fs.rename = (from, to, done) => { hold().then(() => rename(from, to, done), done); };
-  syncBuiltinESMExports();
-  const undo = () => { fs.rename = rename; syncBuiltinESMExports(); undoPromise(); };
-  return { ...stuck, seen, undo };
-}
-
-/** Resolves once the next temp write is done and whatever follows it at once has run. */
-function nextWriteDone() {
-  const done = Promise.withResolvers();
-  const undo = patch('writeFile', (writeFile) => async (...args) => {
-    await writeFile(...args);
-    setImmediate(done.resolve);
+  const renames = { count: 0 };
+  const undo = patch('rename', (rename) => async (...args) => {
+    renames.count += 1;
+    if (renames.count === 1) await stuck.wait();
+    return rename(...args);
   });
-  return { done: done.promise, undo };
+  return { ...stuck, renames, undo };
 }
 
 /** Wait for the write to reach the held rename; fail at once if it finishes some other way. */
 const arrive = (stuck, pending) =>
   Promise.race([stuck.reached, pending.then(() => assert.fail('the write did not use an asynchronous rename'))]);
 
-test('while a rename is held the process runs on, and a newer write waits and then wins', bounded, async () => {
-  await withHeartbeat(async ({ beatAt, onDisk, files }) => {
+const REFUSED = 'an earlier heartbeat rename is still unfinished';
+
+test('a write ready during a rename is refused at once, and leaves the throttle clock alone', bounded, async () => {
+  await withHeartbeat(async ({ errors, beatAt, onDisk, files }) => {
+    assert.equal(await beatAt(0), true);
     const stuck = stallFirstRename();
     try {
-      const older = beatAt(100);
+      const older = beatAt(1000);
       await arrive(stuck, older);
-      const written = nextWriteDone();
-      let settled = false;
-      const newer = beatAt(200).finally(() => { settled = true; });
-      await written.done;
-      written.undo();
-      // A rename issued out of turn is let finish first, so that the held one lands after it.
-      if (stuck.seen.second) await newer;
-      assert.equal(settled, false, 'the newer write is behind the held rename');
+      assert.equal(await beatAt(2000), false);
+      assert.deepEqual(errors, [REFUSED]);
+      assert.deepEqual(await files(), [...ONLY_THE_HEARTBEAT, 'api.heartbeat.json.tmp'], 'only the held write has one');
+      // Had the refused beat moved the clock to 2000, this one would be throttled and report nothing.
+      assert.equal(await beatAt(1950), false);
+      assert.deepEqual(errors, [REFUSED, REFUSED]);
+      assert.equal(stuck.renames.count, 1, 'one rename in flight');
       stuck.release();
       assert.equal(await older, true);
-      assert.equal(await newer, true);
-      assert.equal(await onDisk(), 200);
+      assert.equal(await onDisk(), 1000);
       assert.deepEqual(await files(), ONLY_THE_HEARTBEAT);
     } finally {
       stuck.undo();
     }
+  }, { minIntervalMs: 1000 });
+});
+
+for (const [how, settle, landed, reported] of [
+  ['works', (stuck) => stuck.release(), true, [REFUSED]],
+  ['fails', (stuck) => stuck.fail(new Error('EPERM')), false, [REFUSED, 'EPERM']],
+]) {
+  test(`beats land again after a held rename ${how}`, bounded, async () => {
+    await withHeartbeat(async ({ errors, beatAt, onDisk, files }) => {
+      const stuck = stallFirstRename();
+      try {
+        const older = beatAt(100);
+        await arrive(stuck, older);
+        assert.equal(await beatAt(200), false);
+        settle(stuck);
+        assert.equal(await older, landed);
+        assert.equal(await onDisk(), landed ? 100 : null);
+        assert.equal(await beatAt(300), true);
+        assert.equal(await onDisk(), 300);
+        assert.deepEqual(errors, reported);
+        assert.deepEqual(await files(), ONLY_THE_HEARTBEAT);
+      } finally {
+        stuck.undo();
+      }
+    });
+  });
+}
+
+test('a superseded write stays quiet even while a rename is unfinished', bounded, async () => {
+  await withHeartbeat(async ({ errors, beatAt, onDisk }) => {
+    const slow = stallNextWrite('before its temp write');
+    const oldest = beatAt(100);
+    await slow.reached;
+    assert.equal(await beatAt(200), true);
+    const stuck = stallFirstRename();
+    try {
+      const newest = beatAt(300);
+      await arrive(stuck, newest);
+      slow.release();
+      assert.equal(await oldest, false);
+      assert.deepEqual(errors, []);
+      stuck.release();
+      assert.equal(await newest, true);
+      assert.equal(await onDisk(), 300);
+    } finally {
+      stuck.undo();
+      slow.undo();
+    }
   });
 });
 
-test('a failed rename does not fail the writes behind it', bounded, async () => {
-  await withHeartbeat(async ({ errors, beatAt, onDisk, files }) => {
-    const stuck = stallFirstRename();
+test('two writes ready in the same tick make one rename', bounded, async () => {
+  await withHeartbeat(async ({ errors, beatAt, onDisk }) => {
+    const first = stallNextWrite('between its temp write and the rename');
+    const older = beatAt(100);
+    await first.reached;
+    const second = stallNextWrite('between its temp write and the rename');
+    const newer = beatAt(200);
+    await second.reached;
     try {
-      const older = beatAt(100);
-      await arrive(stuck, older);
-      const written = nextWriteDone();
-      const newer = beatAt(200);
-      await written.done;
-      written.undo();
-      stuck.fail(new Error('EPERM'));
-      assert.equal(await older, false);
-      assert.equal(await newer, true);
-      assert.equal(await beatAt(300), true);
-      assert.equal(await onDisk(), 300);
-      assert.deepEqual(errors, ['EPERM']);
-      assert.deepEqual(await files(), ONLY_THE_HEARTBEAT);
+      first.release();
+      second.release();
+      assert.deepEqual(await Promise.all([older, newer]), [true, false]);
+      assert.equal(await onDisk(), 100);
+      assert.deepEqual(errors, [REFUSED]);
     } finally {
-      stuck.undo();
+      second.undo();
+      first.undo();
     }
   });
 });

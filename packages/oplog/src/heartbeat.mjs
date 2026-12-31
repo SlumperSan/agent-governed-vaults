@@ -15,12 +15,14 @@
  * see a torn heartbeat and conclude a healthy service is broken.
  *
  * Writes to one path may overlap: a caller can give up on a slow one and start another. Each
- * unfinished write has a temp file to itself, and the renames for one path run one at a time. A
+ * unfinished write has a temp file to itself, and only one rename per path is in flight: a write
+ * that becomes ready during another's rename fails at once, so it is lost until the next beat. A
  * write that was started before one already in place is dropped. The rule is start order, not
  * time, and it does not use the clock. `beat()`'s throttle does use the clock: after the clock
  * steps back, plain beats are held until it reaches the last written beat plus `minIntervalMs`,
  * and a forced beat in that time puts an earlier time on disk.
- * A rename that hangs does not block the process, but later writes to that path wait behind it.
+ * A rename that hangs does not block the process, but no later write to that path lands until it
+ * settles. A caller awaiting the hung `beat()` itself still waits.
  * All of this holds within one process; two processes sharing a path are not coordinated.
  */
 
@@ -41,19 +43,16 @@ export function defaultHeartbeatDir(env = {}) {
   return env.HEARTBEAT_DIR || dirname(env.STATE_PATH || './data/indexer-state.json');
 }
 
-/**
- * Per path: writes started, the newest of them now in place, the temp files in use, and the end of
- * the line of renames.
- */
+/** Per path: writes started, the newest of them now in place, temp files in use, rename in flight. */
 const writers = new Map();
 
 /**
  * @returns {Promise<boolean>} false if a write started after this one is already in place, so
- *   nothing was written.
+ *   nothing was written. Rejects if another rename for this path is unfinished.
  */
 export async function writeHeartbeatFile(path, rec) {
   let w = writers.get(path);
-  if (!w) writers.set(path, (w = { started: 0, landed: 0, busy: new Set(), renames: Promise.resolve() }));
+  if (!w) writers.set(path, (w = { started: 0, landed: 0, busy: new Set(), renaming: false }));
   const order = ++w.started;
   // The lowest free name: a lone writer always uses `<path>.tmp`, so what a crash leaves is reused.
   let slot = 0;
@@ -64,18 +63,19 @@ export async function writeHeartbeatFile(path, rec) {
   try {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(tmp, JSON.stringify(rec), 'utf8');
-    // In line only once the temp file is written, so a stalled write holds nobody up. The check and
-    // the rename of one write both finish before the next write's check.
-    const turn = w.renames.then(async () => {
-      if (order < w.landed) return false;
+    if (order < w.landed) return false;
+    // Refused rather than queued, so a hung rename holds no later caller. Nothing may be awaited
+    // from the check above to the rename call, or two renames could be in flight.
+    if (w.renaming) throw new Error('an earlier heartbeat rename is still unfinished');
+    w.renaming = true;
+    try {
       await rename(tmp, path);
       w.landed = order;
-      return true;
-    });
-    // A failed rename must not fail the writes behind it.
-    w.renames = turn.catch(() => {});
-    renamed = await turn;
-    return renamed;
+      renamed = true;
+    } finally {
+      w.renaming = false;
+    }
+    return true;
   } finally {
     if (!renamed) await rm(tmp, { force: true }).catch(() => {});
     w.busy.delete(slot);
