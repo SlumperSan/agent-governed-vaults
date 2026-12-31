@@ -109,3 +109,18 @@ test('matches the operator address case-insensitively', async () => {
   const [r] = await run([transfer(OPERATOR.toUpperCase().replace('0X', '0x'), 1n)]);
   assert.equal(r.status, 'alert', 'viem checksums decoded address args — a case-sensitive compare would miss the leak');
 });
+
+test('an unreadable operator address is a BLIND detector, never a clean or unattested vault', async () => {
+  const contracts = healthyVault({
+    [REGISTRY]: { operatorOf: () => 7n, operatorAddressOf: () => ({ transport: true }) },
+  });
+  for (const extraOperators of [[], [`0x${'9'.repeat(40)}`]]) {
+    const [r] = await checkFeeRouting({
+      reader: mockReader({ contracts, logs: [transfer(OPERATOR, 250_000n)] }),
+      vault: VAULT, usdc: USDC, operatorRegistry: REGISTRY, extraOperators, ...W,
+    });
+    assert.equal(r.status, 'skipped');
+    assert.equal(r.detail.detectorBroken, true);
+    assert.match(r.message, /operatorAddressOf\(7\) is unreadable/);
+  }
+});
