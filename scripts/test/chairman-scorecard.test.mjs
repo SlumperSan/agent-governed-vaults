@@ -1,6 +1,8 @@
 // @ts-check
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   ageBucket, bucketOpenPrs, verdictsInWindow, rulesMissingFromIndex, worktreeCount,
   staleCardsAgainstResolvedPrs,
@@ -132,4 +134,34 @@ test('MUTATION: a closed (not merged) PR is caught the same way as a merged one'
   const stale = staleCardsAgainstResolvedPrs(cards, resolved);
   assert.equal(stale.length, 1, 'RED -- must be caught');
   assert.equal(stale[0].state, 'closed');
+});
+
+// ── the script itself ──
+
+const SCRIPT = fileURLToPath(new URL('../chairman-scorecard.mjs', import.meta.url));
+const FAKE = new URL('./fixtures/fake-child-process.mjs', import.meta.url).href;
+
+function scorecard(view) {
+  const rules = {
+    'gh pr list': { status: 0, stdout: '[{"number":7,"createdAt":"2026-09-19T00:00:00Z","title":"t"}]' },
+    'gh pr view': view,
+  };
+  const r = spawnSync(process.execPath, ['--import', FAKE, SCRIPT], {
+    encoding: 'utf8',
+    env: { ...process.env, AGV_VAULT_ROOT: 'no-such-vault', FAKE_CHILD_PROCESS: JSON.stringify(rules) },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+test('a failed gh pr view is reported, not counted as no verdicts', () => {
+  const out = scorecard({ status: 1, stdout: '' });
+  assert.match(out, /^## Verdict tokens, last 24h \(0 CEO flags, 1 PR unread\)$/m);
+  assert.match(out, /^gh pr view failed for #7; verdicts there are not counted$/m);
+});
+
+test('control: a read PR with no comments leaves no unread note', () => {
+  const out = scorecard({ status: 0, stdout: '{"comments":[]}' });
+  assert.match(out, /^## Verdict tokens, last 24h \(0 CEO flags\)$/m);
+  assert.doesNotMatch(out, /gh pr view failed/);
 });

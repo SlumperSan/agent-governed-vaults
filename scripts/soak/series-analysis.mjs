@@ -186,7 +186,8 @@ export function findGaps(allSamples, maxGapMult) {
   const gaps = [];
   const edge = (from, to) => {
     const d = Math.round((Date.parse(to.t) - Date.parse(from.t)) / 1000);
-    if (d > median * maxGapMult) gaps.push({ afterSample: from.t, beforeSample: to.t, gapSec: d, medianSec: median });
+    // A reversed series has a negative median, and so a limit that a zero-length gap would pass.
+    if (d > 0 && d > median * maxGapMult) gaps.push({ afterSample: from.t, beforeSample: to.t, gapSec: d, medianSec: median });
   };
   if (samples.length > 0) edge(allSamples[0], samples[0]);
   for (let i = 1; i < samples.length; i++) {
@@ -400,15 +401,18 @@ export function oracleCanaryRows(canaryState) {
  * observation was possible" are opposite conclusions, and the second one used to render as the
  * first: an empty or wholly-unreadable series produced NO_EVENT, which the drill prints as "the
  * expected outcome on a live feed and NOT a failed drill". A drill that certifies nothing must not
- * exit 0.
+ * exit 0. The same holds when one asset was never read and no other asset breached.
  * @param {Record<string, any>} byAsset
  * @param {any[]} canaryRows
  */
 export function verdictOf(byAsset, canaryRows) {
   const assets = Object.values(byAsset);
   const readable = assets.filter((a) => (a.readableSamples ?? a.samples ?? 0) > 0);
-  if (readable.length === 0) {
+  const breached = readable.filter((a) => a.breachSamples > 0);
+  const unread = assets.filter((a) => !readable.includes(a)).map((a) => a.symbol);
+  if (readable.length === 0 || (breached.length === 0 && unread.length > 0)) {
     return {
+      unread,
       verdict: 'INSUFFICIENT_EVIDENCE',
       breached: [], worst: null, canaryTracked: null, canaryAssetRows: 0,
       // SUMMED ACROSS ASSETS, so this is a count of asset OBSERVATIONS, not of samples: a
@@ -419,7 +423,6 @@ export function verdictOf(byAsset, canaryRows) {
     };
   }
 
-  const breached = readable.filter((a) => a.breachSamples > 0);
   // Only rows keyed by a basket asset can evidence that the canary saw an asset freeze.
   const assetRows = canaryRows.filter((r) => isAssetSubject(r.subject));
   if (breached.length === 0) {

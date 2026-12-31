@@ -730,6 +730,30 @@ test('a series with no readable asset observation is INSUFFICIENT_EVIDENCE, neve
   assert.equal(verdictOf({}, []).verdict, 'INSUFFICIENT_EVIDENCE', 'an empty reduction certifies nothing either');
 });
 
+test('one asset with no readable observation is INSUFFICIENT_EVIDENCE when nothing else breached', () => {
+  const s = summarize([liveSample('t1', 1)]);
+  s.LINK = { ...s.WETH, symbol: 'LINK', readableSamples: 0, unreadableSamples: 1 };
+  const r = verdictOf(s, []);
+  assert.equal(r.verdict, 'INSUFFICIENT_EVIDENCE');
+  assert.deepEqual(r.unread, ['LINK']);
+  assert.equal(r.unreadableObservations, 1);
+});
+
+test('a breach on a read asset is still reported when another asset was never read', () => {
+  const s = summarize([liveSample('t1', 1, { asset: { priceReverts: true } })]);
+  s.LINK = { ...s.WETH, symbol: 'LINK', readableSamples: 0, unreadableSamples: 1, breachSamples: 0 };
+  assert.equal(verdictOf(s, []).verdict, 'STALENESS_EVENT_OBSERVED');
+});
+
+test('drill 4 names the assets it could not read', () => {
+  // Text pin: the drill runs at import, so it cannot be imported.
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.match(drill4, /no readable observation for \$\{unreadNames\}/);
+});
+
 test('unreadableObservations sums ACROSS assets — two assets contribute two per sample', () => {
   // The units defect, in the place the reviewer did not cite. With a 2-asset basket this counter
   // is a row count, so reporting it as "sample(s)" would double the apparent missing evidence.
@@ -2484,4 +2508,26 @@ test('findGaps reports failed samples at either edge of the series', () => {
   assert.deepEqual(findGaps([...goods, failed(480)], 3).gaps, []);
   // One timed sample gives no median, so the failed run is still reported.
   assert.equal(findGaps([good(0), ...tail], 3).gaps[0].gapSec, 840);
+});
+
+test('findGaps reports no gap of zero seconds on a fully reversed series', () => {
+  // Chain time running backwards makes the median, and so the edge limit, negative.
+  const at = (sec) => new Date(Date.UTC(2026, 0, 1) + sec * 1000).toISOString();
+  const reversed = [0, 120, 240, 360].map((sec) => sample(at(sec), 1000 - sec));
+  assert.deepEqual(findGaps(reversed, 3), { gaps: [], medianSec: -120 });
+});
+
+test('findGaps counts a gap only past the limit, at the edges and in the middle', () => {
+  const at = (sec) => new Date(Date.UTC(2026, 0, 1) + sec * 1000).toISOString();
+  const good = (sec) => sample(at(sec), 1000 + sec);
+  const failed = (sec) => ({ t: at(sec), error: 'chain time unreadable: timeout' });
+  const goods = [0, 120, 240].map(good);
+  const sizes = (samples) => findGaps(samples, 3).gaps.map((g) => g.gapSec);
+  // Median 120 and multiplier 3 put the limit at 360.
+  assert.deepEqual(sizes([...goods, failed(600)]), []);
+  assert.deepEqual(sizes([...goods, failed(601)]), [361]);
+  assert.deepEqual(sizes([failed(-360), ...goods]), []);
+  assert.deepEqual(sizes([failed(-361), ...goods]), [361]);
+  assert.deepEqual(sizes([...goods, good(600)]), []);
+  assert.deepEqual(sizes([...goods, good(601)]), [361]);
 });

@@ -32,7 +32,8 @@
  *
  * What it will NOT do is report an absence of EVIDENCE as an absence of events. A series whose
  * samples are all unreadable yields `INSUFFICIENT_EVIDENCE` and fails the drill, because "nothing
- * broke" and "nothing was measured" are opposite claims.
+ * broke" and "nothing was measured" are opposite claims. So does a series in which one asset was
+ * never read and no other asset breached.
  *
  * ## The property that actually matters: freeze safety
  *
@@ -129,11 +130,12 @@ for (const r of canaryRows) {
 }
 
 if (result.verdict === 'INSUFFICIENT_EVIDENCE') {
-  log('VERDICT: INSUFFICIENT EVIDENCE — the series contains no readable asset observation');
+  const unreadNames = result.unread.join(', ') || 'any asset';
+  log(`VERDICT: INSUFFICIENT EVIDENCE — the series contains no readable observation for ${unreadNames}`);
   log(`  ${result.unreadableObservations} unreadable asset observation(s). "Nothing broke" and "nothing was measured" are opposite claims;`);
   log('  this drill will not report the second as the first. Fix the sampler/RPC and re-run across a fresh window.');
   assert(false,
-    'drill 4 collected no readable oracle observation across the window — it certifies nothing, so it must not pass');
+    `drill 4 collected no readable observation for ${unreadNames} across the window — an unmeasured asset is not a healthy one, so it must not pass`);
 } else if (result.verdict === 'STALENESS_EVENT_OBSERVED') {
   log('VERDICT: STALENESS EVENT OBSERVED');
   for (const a of result.breached) log(`  ${a.symbol}: ${a.breachSamples}/${a.readableSamples} readable samples frozen (priceWad reverted)`);
