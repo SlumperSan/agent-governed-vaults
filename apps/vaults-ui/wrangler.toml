@@ -36,8 +36,8 @@
 # deploy that would have shipped no policy reds in the gate instead.
 #
 # NO `compatibility_flags`. `apps/site` carries `nodejs_compat` only in case a
-# future Function needs it; there is no Function here, so an unused flag would be
-# a claim about a capability nothing exercises.
+# future Function needs it; the one Function here uses no Node built-in, so an
+# unused flag would be a claim about a capability nothing exercises.
 #
 # `connect-src` IN public/_headers NAMES THE LIVE RPC ORIGIN, and has since plan item 0.7 — this
 # app renders no bundled fixtures at all, only chain reads. It is `'self' https://rpc.mainnet.arc.io`
