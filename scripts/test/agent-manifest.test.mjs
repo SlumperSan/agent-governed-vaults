@@ -25,6 +25,12 @@
  *      new one has to be reviewed and added rather than passing silently. Numeric comparisons on
  *      caller-keyed state (`queuedExitShares[msg.sender] == 0`, `sharesOf[msg.sender] >= shares`)
  *      are not flagged: they compare state to an amount, not to a list of who is allowed.
+ *      STILL MISSED, so a row tagged `anyone` that hides one stays green. Read the Solidity when you
+ *      add or change a row; a green checker is not proof of "anyone". The four forms above pass
+ *      undetected when written either of these ways (for the passed caller, when the helper's own
+ *      comparison is written so):
+ *        - through a local bool:  bool ok = isKeeper[msg.sender]; require(ok, Nope());
+ *        - as `else revert`:      if (isKeeper[msg.sender]) { ... } else revert Nope();
  *   4. POINTERS. Both `llms.txt` copies point at the manifest and name a file that exists.
  *
  * The prose in the manifest is walked by `claims-lede-truth` (it takes every `.json`), so wording
@@ -506,16 +512,20 @@ test('probe: the row checker sees the four caller-keyed forms it once missed, an
   const src = `
     contract C {
       mapping(address => bool) isKeeper; mapping(address => bool) banned; mapping(address => bool) skipOptIn;
+      mapping(uint256 => mapping(address => bool)) revealedOf;
       mapping(address => uint256) sharesOf; address keeper;
-      error Unlisted(); error Blocked(); error Banned(); error Denied(); error AlreadyOptedIn();
+      error Unlisted(); error Blocked(); error Banned(); error Denied(); error AlreadyOptedIn(); error AlreadyRevealed();
       function lookup(uint256 a) external { require(isKeeper[msg.sender], Unlisted()); }
+      function aliased(uint256 a) external { address who = msg.sender; require(isKeeper[who], Unlisted()); }
       function lookupNeg(uint256 a) external { require(!banned[msg.sender], Banned()); }
+      function comparedRev(uint256 a) external { require(false == banned[msg.sender], Banned()); }
       function helper(uint256 a) external { require(_ok(msg.sender), Blocked()); }
       function compared(uint256 a) external { require(banned[msg.sender] == false, Banned()); }
       function passed(uint256 a) external { _chk(msg.sender, keeper); }
       function _ok(address who) internal view returns (bool) { return isKeeper[who]; }
       function _chk(address a, address b) internal pure { require(a == b, Denied()); }
       function optIn(uint256 a) external { require(!skipOptIn[msg.sender], AlreadyOptedIn()); }
+      function reveals(uint256 pid) external { require(!revealedOf[pid][msg.sender], AlreadyRevealed()); }
       function amounts(uint256 a) external { require(sharesOf[msg.sender] >= a, Unlisted2()); require(sharesOf[msg.sender] == 0, Unlisted2()); }
       function _fill(address who, uint256 n) internal { sharesOf[who] = n; }
       function fills(uint256 a) external { _fill(msg.sender, a); }
@@ -525,12 +535,14 @@ test('probe: the row checker sees the four caller-keyed forms it once missed, an
   const row = (fn) => ({ contract: 'C', function: `${fn}(uint256)`, gate: 'anyone' });
   const red = (fn, re) => assert.ok(rowProblems(row(fn), src).some((p) => re.test(p)), `${fn}: ${JSON.stringify(rowProblems(row(fn), src))}`);
   red('lookup', /mapping lookup on the caller/);
+  red('aliased', /mapping lookup on the caller/);
   red('lookupNeg', /mapping lookup on the caller/);
   red('helper', /boolean helper fed the caller/);
   red('compared', /mapping compared to a boolean/);
+  red('comparedRev', /mapping compared to a boolean/);
   red('revertsIf', /mapping lookup on the caller/);
   red('passed', /caller passed to _chk, which compares its parameter a/);
-  for (const fn of ['optIn', 'amounts', 'fills', 'branches']) assert.deepEqual(rowProblems(row(fn), src), [], `${fn} is open: it keys or compares state, it does not list who may call`);
+  for (const fn of ['optIn', 'reveals', 'amounts', 'fills', 'branches']) assert.deepEqual(rowProblems(row(fn), src), [], `${fn} is open: it keys or compares state, it does not list who may call`);
 });
 
 test('the observation-window note says shares come from activate(member) or skipWindow(), not from the window ending', () => {
