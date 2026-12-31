@@ -366,8 +366,9 @@ test("the operator's lack of power is enumerated, never claimed as a universal, 
   assert.deepEqual(
     hits.map((h) => h.file),
     [],
-    'A universal negative about operator power is falsifiable in one transaction — the operator\n' +
-      'IS the sole recipient of the 10% performance fee (see claims-lede-truth.test.mjs guard 6).\n' +
+    'A universal negative about operator power is falsifiable in one transaction. On the deployed\n' +
+      'Arc v1 contract, the operator address IS the sole recipient of the 10% performance fee (see\n' +
+      'claims-lede-truth.test.mjs guard 6).\n' +
       'ENUMERATE instead: "confers no authority to vote, execute, pause, reprice, or move member\n' +
       `funds".\nOffending text:\n${report(hits)}`,
   );
