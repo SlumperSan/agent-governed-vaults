@@ -456,7 +456,7 @@ test('no public surface describes the sub-five regime as stake-blind', () => {
 // Guard 6 — the operator's powerlessness must be ENUMERATED, never claimed as a universal.
 //
 // The first version of this branch's own lede said the operator "holds no on-chain authority over
-// a deployed vault". That is attackable, and Ops5 caught it: `FeeEngine.onFeeCollected` /
+// a deployed vault". That is attackable, and Ops5 caught it: on Arc v1, `FeeEngine.onFeeCollected` /
 // `onFeeCollectedAsset` credit `claimableFees[registry.operatorAddressOf(opId)]`, and `claimFees`
 // pays `claimableFees[msg.sender]` out to the caller. The operator address therefore holds a real,
 // unilateral, on-chain right that nobody else has — the 10% performance fee. It is an ECONOMIC
@@ -506,7 +506,8 @@ test('the operator\'s lack of power is enumerated, never claimed as a universal'
   assert.deepEqual(
     hits.map((h) => h.file),
     [],
-    'The operator IS the sole recipient of the 10% performance fee:\n' +
+    'On the deployed Arc v1 FeeEngine the operator address IS the sole recipient of the 10% performance fee\n' +
+      '(the FeeEngine in contracts/src credits the vault creator and the treasury instead). On v1:\n' +
       '  FeeEngine.onFeeCollected -> claimableFees[registry.operatorAddressOf(opId)][token] += amt\n' +
       '  FeeEngine.claimFees      -> pays claimableFees[msg.sender][token] to msg.sender\n' +
       'That is an economic right, not a governance one — but it IS an on-chain right nobody else\n' +

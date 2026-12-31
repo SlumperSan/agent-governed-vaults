@@ -74,14 +74,21 @@ function main() {
   // ── Verdict tokens by reviewer over the last 24h, flagging CEO ──
   if (prList.ok) {
     const perPr = [];
+    const unread = [];
     for (const pr of prList.data) {
       const comments = gh(['pr', 'view', String(pr.number), '--json', 'comments']);
-      if (!comments.ok) continue;
+      if (!comments.ok) {
+        unread.push(`#${pr.number}`);
+        continue;
+      }
       perPr.push({ pr: pr.number, verdicts: parseVerdicts(comments.data.comments ?? []) });
     }
     const { rows, ceoFlags } = verdictsInWindow(perPr, now, 24);
     const lines = rows.map((r) => `- #${r.pr} — \`${r.reviewer}\` → ${r.verdict} at ${r.at}${r.reviewer === 'CEO' ? '  **← DIRECTIVE 2 VIOLATION**' : ''}`);
-    out.push(section(`Verdict tokens, last 24h (${ceoFlags} CEO flag${ceoFlags === 1 ? '' : 's'})`, lines));
+    // A count over the PRs that could be read must not look like a count over all of them.
+    const missed = unread.length ? `, ${unread.length} PR${unread.length === 1 ? '' : 's'} unread` : '';
+    if (unread.length) lines.unshift(`gh pr view failed for ${unread.join(', ')}; verdicts there are not counted`);
+    out.push(section(`Verdict tokens, last 24h (${ceoFlags} CEO flag${ceoFlags === 1 ? '' : 's'}${missed})`, lines));
   }
 
   // ── Cards whose PR is merged or closed but the card is not marked done ──
