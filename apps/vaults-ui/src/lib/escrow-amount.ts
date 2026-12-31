@@ -13,3 +13,15 @@ export function escrowDecimals(
   const leg = basket.find((l) => l.address.toLowerCase() === a);
   return leg ? leg.assetUnit.toString().length - 1 : null;
 }
+
+/** An escrowed balance as both views print it: in the asset's decimals, or raw when unknown. */
+export function escrowAmount(
+  amount: bigint,
+  asset: string,
+  usdc: string | null | undefined,
+  basket: readonly { readonly address: string; readonly assetUnit: bigint }[],
+  format: (value: bigint, decimals: number) => string,
+): string {
+  const decimals = escrowDecimals(asset, usdc, basket);
+  return decimals === null ? amount.toString() : format(amount, decimals);
+}

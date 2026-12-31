@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { afterRead, readClient, txSignal } from './post-tx';
 import { createPublicClient, http, type PublicClient } from 'viem';
 import { assertChainBinding } from '@chain/binding';
 import {
@@ -506,30 +507,20 @@ export async function fetchLiveVaults(cfg: LiveConfig, client?: PublicClient): P
   return vaults.map((v) => ({ ...v, blockNumber }));
 }
 
-const reloaders = new Set<() => void>();
-
-/** Read the vaults again: a settled transaction has changed totals, idle USDC and balances. */
-export function reloadVaults(): void {
-  for (const reload of reloaders) reload();
+/** Changes when a transaction settles. Anything showing balances reads again. */
+export function useSettled() {
+  return useSyncExternalStore(txSignal.subscribe, txSignal.current, txSignal.current);
 }
 
 /**
- * The one hook every vault-reading view in this app uses. Runs once per mount and again on
- * `reloadVaults()`, never renders a partial `Vault` while a read is in flight — the
+ * The one hook every vault-reading view in this app uses. Runs once per mount and again when a
+ * transaction settles, never renders a partial `Vault` while a read is in flight — the
  * `Fetched` union (`apps/web/src/freshness.mjs`) is what stands in for "no data yet" instead of a
  * default that would print as a real, and wrong, number.
  */
 export function useLiveVaults(): Fetched<readonly Vault[]> {
   const [state, setState] = useState<Fetched<readonly Vault[]>>(() => loading());
-  const [reloadKey, setReloadKey] = useState(0);
-
-  useEffect(() => {
-    const reload = () => setReloadKey((n) => n + 1);
-    reloaders.add(reload);
-    return () => {
-      reloaders.delete(reload);
-    };
-  }, []);
+  const settled = useSettled();
 
   useEffect(() => {
     let cancelled = false;
@@ -547,22 +538,23 @@ export function useLiveVaults(): Fetched<readonly Vault[]> {
       );
       return;
     }
-    // A reload keeps the last read on screen: blanking it would unmount the panel showing the
-    // transaction's hash.
-    if (reloadKey === 0) setState(loading());
-    fetchLiveVaults(cfg)
+    // `afterRead` keeps the last good read on screen: blanking it would unmount the panel showing
+    // the transaction's hash.
+    buildBoundClient(cfg)
+      .then((client) => readClient(client, settled.block))
+      .then((client) => fetchLiveVaults(cfg, client))
       .then((vaults) => {
         if (cancelled) return;
-        setState(ready(vaults, { chainId: cfg.chainId, rpcUrl: cfg.rpcUrl }));
+        setState((prev) => afterRead(prev, ready(vaults, { chainId: cfg.chainId, rpcUrl: cfg.rpcUrl })));
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        if (reloadKey === 0) setState(describeError(err));
+        setState((prev) => afterRead(prev, describeError(err)));
       });
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+  }, [settled]);
 
   return state;
 }

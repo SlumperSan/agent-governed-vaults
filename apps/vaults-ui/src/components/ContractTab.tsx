@@ -21,7 +21,9 @@ import {
   type UnreadEscrowEntry,
   type Vault,
 } from '../lib/atlas';
-import { escrowDecimals } from '../lib/escrow-amount';
+import { escrowAmount } from '../lib/escrow-amount';
+import { useSettled } from '../lib/live-vaults';
+import { readClient } from '../lib/post-tx';
 import { readVaultAddresses } from '../lib/chain-actions';
 import { useWallet } from '../lib/wallet';
 
@@ -199,6 +201,7 @@ export function ContractTab({ vault }: Props) {
   const [claimable, setClaimable] = useState<readonly ClaimableEscrowEntry[] | null>(null);
   const [unread, setUnread] = useState<readonly UnreadEscrowEntry[]>([]);
   const [row6bError, setRow6bError] = useState<string | null>(null);
+  const settled = useSettled();
 
   useEffect(() => {
     // No wallet connected — the ENTIRE row family is absent, not "connect to check"
@@ -225,11 +228,13 @@ export function ContractTab({ vault }: Props) {
     let cancelled = false;
     const assets = [addrs.usdc, ...vault.basket.map((l) => l.address as Address)];
     const planned = planClaimableEscrow(vaultAddr, address, assets);
-    publicClient
-      .multicall({
-        contracts: planned.map((c) => ({ address: c.address as Address, abi: VAULT_VIEWS, functionName: c.fn, args: c.args })),
-        allowFailure: true,
-      })
+    readClient(publicClient, settled.block)
+      .then((reads) =>
+        reads.multicall({
+          contracts: planned.map((c) => ({ address: c.address as Address, abi: VAULT_VIEWS, functionName: c.fn, args: c.args })),
+          allowFailure: true,
+        }),
+      )
       .then((results) => {
         if (cancelled) return;
         const readAt = Math.floor(Date.now() / 1000);
@@ -252,7 +257,7 @@ export function ContractTab({ vault }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [connected, address, addrs?.usdc, addrsError, publicClient, vaultAddr, vault.basket]);
+  }, [connected, address, addrs?.usdc, addrsError, publicClient, vaultAddr, vault.basket, settled]);
 
   /** `USDC` for the vault's own USDC leg (not a basket entry, so it carries no `symbol`), else the
    *  matching basket leg's symbol, else a short address — never a blank label. */
@@ -260,11 +265,6 @@ export function ContractTab({ vault }: Props) {
     if (addrs?.usdc && asset.toLowerCase() === addrs.usdc.toLowerCase()) return 'USDC';
     const leg = vault.basket.find((l) => l.address.toLowerCase() === asset.toLowerCase());
     return leg?.symbol || shortAddress(asset);
-  }
-
-  function claimAmount(c: ClaimableEscrowEntry): string {
-    const decimals = escrowDecimals(c.asset, addrs?.usdc, vault.basket);
-    return decimals === null ? c.amount.toString() : formatUnits(c.amount, decimals);
   }
 
   // Row 6 — the basket leg's own safety tri-state, already merged onto `vault.basket` by
@@ -291,7 +291,7 @@ export function ContractTab({ vault }: Props) {
               reverts on chain anyway, your balance stays escrowed but you still pay the gas fee
               for that transaction. The only cost of claiming is the gas fee for the transaction,
               and USDC is the gas token on Arc.{' '}
-              <span className="mono dim">({claimAmount(c)})</span>
+              <span className="mono dim">({escrowAmount(c.amount, c.asset, addrs?.usdc, vault.basket, formatUnits)})</span>
             </p>
           ))
         : null}

@@ -3,7 +3,9 @@ import type { Address } from 'viem';
 import { VAULT_VIEWS } from '@chain/abis';
 import { assembleClaimableEscrow, formatUnits, planClaimableEscrow, shortAddress, type Vault } from '../lib/atlas';
 import { readVaultAddresses, sendClaimEscrowed } from '../lib/chain-actions';
-import { escrowDecimals } from '../lib/escrow-amount';
+import { escrowAmount } from '../lib/escrow-amount';
+import { useSettled } from '../lib/live-vaults';
+import { afterTx, mergeClaimable, readClient, txSignal } from '../lib/post-tx';
 import { confirmTx, replacedLine, submittedLine, unconfirmedLine } from '../lib/tx-status';
 import { useWallet } from '../lib/wallet';
 
@@ -44,7 +46,14 @@ export function EscrowClaims({ vault }: Props) {
 
   const [usdc, setUsdc] = useState<Address | null>(null);
   const [usdcError, setUsdcError] = useState<string | null>(null);
-  const [claimable, setClaimable] = useState<readonly { asset: string; amount: bigint }[] | null>(null);
+  const [read, setRead] = useState<{ key: string; list: readonly { asset: string; amount: bigint }[] } | null>(null);
+  const readKey = `${address}:${vaultAddr}`;
+  const claimable = read?.key === readKey ? read.list : null;
+  const settled = useSettled();
+  // Edits the list on screen; it stays tied to the member it was read for.
+  function setClaimable(update: (prev: readonly { asset: string; amount: bigint }[]) => readonly { asset: string; amount: bigint }[]) {
+    setRead((r) => (r ? { ...r, list: update(r.list) } : r));
+  }
   const [anyUnread, setAnyUnread] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
   const [claim, setClaim] = useState<Record<string, FlowState>>({});
@@ -75,18 +84,20 @@ export function EscrowClaims({ vault }: Props) {
   // address and the vault's USDC address are known.
   useEffect(() => {
     if (!connected || !address || !usdc) {
-      setClaimable(null);
+      setRead(null);
       setAnyUnread(false);
       return;
     }
     let cancelled = false;
     const assets = [usdc, ...vault.basket.map((l) => l.address as Address)];
     const planned = planClaimableEscrow(vaultAddr, address, assets);
-    publicClient
-      .multicall({
-        contracts: planned.map((c) => ({ address: c.address as Address, abi: VAULT_VIEWS, functionName: c.fn, args: c.args })),
-        allowFailure: true,
-      })
+    readClient(publicClient, settled.block)
+      .then((reads) =>
+        reads.multicall({
+          contracts: planned.map((c) => ({ address: c.address as Address, abi: VAULT_VIEWS, functionName: c.fn, args: c.args })),
+          allowFailure: true,
+        }),
+      )
       .then((results) => {
         if (cancelled) return;
         const entries = planned.map((c, i) => ({
@@ -95,18 +106,19 @@ export function EscrowClaims({ vault }: Props) {
           readAt: Math.floor(Date.now() / 1000),
         }));
         const { claimable: c, unread } = assembleClaimableEscrow(entries);
-        setClaimable(c);
+        setRead((prev) => mergeClaimable(prev, readKey, c, unread));
         setAnyUnread(unread.length > 0);
         setReadError(null);
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setClaimable(null);
+        // A list with entries stays up under the error line; an empty one would read as "nothing".
+        setRead((r) => (r && r.list.length > 0 ? r : null));
         setAnyUnread(false);
         setReadError(e instanceof Error ? e.message : String(e));
       });
     return () => { cancelled = true; };
-  }, [connected, address, usdc, publicClient, vaultAddr, vault.basket]);
+  }, [connected, address, usdc, publicClient, vaultAddr, vault.basket, settled]);
 
   async function handleClaim(asset: string) {
     if (!connected || !walletClient || !address) return;
@@ -117,7 +129,7 @@ export function EscrowClaims({ vault }: Props) {
       // receipt and its status; until then the member sees a pending line, and the button stays
       // disabled so a second claim cannot be signed on top of one still in flight.
       setClaim((s) => ({ ...s, [asset]: { busy: true, message: submittedLine('claimEscrowed', r.claimHash), error: null } }));
-      const outcome = await confirmTx(publicClient, r.claimHash);
+      const outcome = await afterTx(publicClient, async (publicClient) => await confirmTx(publicClient, r.claimHash), txSignal.emit);
       if (outcome.state === 'confirmed') {
         setClaim((s) => ({ ...s, [asset]: { busy: false, message: `Claimed. ${outcome.hash}`, error: null } }));
         // A confirmed claim zeroes `claimable[member][asset]` on chain; drop it from the local list
@@ -187,11 +199,10 @@ export function EscrowClaims({ vault }: Props) {
           <tbody>
             {claimable.map((c) => {
               const flow = claim[c.asset] ?? IDLE;
-              const decimals = escrowDecimals(c.asset, usdc, vault.basket);
               return (
                 <tr key={c.asset}>
                   <th scope="row">{shortAddress(c.asset)}</th>
-                  <td className="num">{decimals === null ? c.amount.toString() : formatUnits(c.amount, decimals)}</td>
+                  <td className="num">{escrowAmount(c.amount, c.asset, usdc, vault.basket, formatUnits)}</td>
                   <td>
                     <button type="button" disabled={flow.busy} onClick={() => handleClaim(c.asset)}>
                       {flow.busy ? 'Claiming…' : 'Claim'}
