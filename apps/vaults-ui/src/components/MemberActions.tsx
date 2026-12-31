@@ -45,6 +45,7 @@ import {
   type ExitGateInputs,
   type PoolSizeImpactInputs,
 } from '../lib/chain-actions';
+import { reloadVaults } from '../lib/live-vaults';
 import { confirmTx, replacedLine, submittedLine, unconfirmedLine } from '../lib/tx-status';
 import { CONNECT_PROMPT_DEPOSITS_CLOSED, depositsClosedNotice } from '../lib/vault-policy';
 import { useWallet } from '../lib/wallet';
@@ -142,6 +143,8 @@ export function MemberActions({ vault }: Props) {
   const [exitGate, setExitGate] = useState<ExitGateInputs | null>(null);
 
   const [depositStatus, setDepositStatus] = useState<DepositStatus | null>(null);
+  // Bumped when a deposit or exit settles; the member reads below depend on it.
+  const [txCount, setTxCount] = useState(0);
 
   // Terms of Use clickwrap (card #214). `termsHash` is null until `termsTextSha256()` resolves —
   // renderToString/first paint never has it, so `termsAccepted` must stay false (never true) while
@@ -198,7 +201,13 @@ export function MemberActions({ vault }: Props) {
     }
     let cancelled = false;
     readVaultAddresses(publicClient, vaultAddr)
-      .then((a) => { if (!cancelled) { setAddrs(a); setAddrErr(null); } })
+      .then((a) => {
+        if (cancelled) return;
+        // Same pair keeps the same object: a new one re-runs the vote-custody effect below,
+        // which asks the wallet for a signature.
+        setAddrs((prev) => (prev && prev.usdc === a.usdc && prev.governance === a.governance ? prev : a));
+        setAddrErr(null);
+      })
       .catch((e: unknown) => { if (!cancelled) setAddrErr(e instanceof Error ? e.message : String(e)); });
     readMemberShares(publicClient, vaultAddr, address as Address)
       .then((s) => { if (!cancelled) setShares(s); })
@@ -223,7 +232,7 @@ export function MemberActions({ vault }: Props) {
       })
       .catch(() => { if (!cancelled) setDepositStatus(null); });
     return () => { cancelled = true; };
-  }, [connected, address, vaultAddr, publicClient]);
+  }, [connected, address, vaultAddr, publicClient, txCount]);
 
   // Governance address arrives one read later than the vault's own address, so pending-execution
   // and vote-custody reads run once it is known.
@@ -269,6 +278,16 @@ export function MemberActions({ vault }: Props) {
     );
   }
 
+  // The figures read before the transaction are not current after it, whatever its outcome:
+  // drop them (unread blocks the next signature) and read again.
+  function rereadAfterTx() {
+    setShares(null);
+    setDepositStatus(null);
+    setExitGate(null);
+    setTxCount((n) => n + 1);
+    reloadVaults();
+  }
+
   async function handleDeposit() {
     if (closedNotice !== null) return;
     if (!connected || !walletClient || !address) return;
@@ -279,6 +298,7 @@ export function MemberActions({ vault }: Props) {
       const r = await sendDeposit(publicClient, walletClient, address as Address, vaultAddr as Address, parsed.value);
       const ok = await settleFlow(publicClient, setDeposit, 'deposit', r.depositHash, (h) => `Deposited. approve ${r.approvalHash} · deposit ${h}`, 'deposit');
       if (ok) setDepositInput('');
+      rereadAfterTx();
     } catch (e) {
       setDeposit({ busy: false, message: null, error: e instanceof Error ? e.message : String(e) });
     }
@@ -293,6 +313,7 @@ export function MemberActions({ vault }: Props) {
       const r = await sendRequestExit(publicClient, walletClient, address as Address, vaultAddr as Address, parsed.value);
       const ok = await settleFlow(publicClient, setExit, 'requestExit', r.exitHash, (h) => `Exit requested. requestExit ${h}`, 'exit request');
       if (ok) setExitInput('');
+      rereadAfterTx();
     } catch (e) {
       setExit({ busy: false, message: null, error: e instanceof Error ? e.message : String(e) });
     }

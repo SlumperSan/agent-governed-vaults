@@ -506,14 +506,30 @@ export async function fetchLiveVaults(cfg: LiveConfig, client?: PublicClient): P
   return vaults.map((v) => ({ ...v, blockNumber }));
 }
 
+const reloaders = new Set<() => void>();
+
+/** Read the vaults again: a settled transaction has changed totals, idle USDC and balances. */
+export function reloadVaults(): void {
+  for (const reload of reloaders) reload();
+}
+
 /**
- * The one hook every vault-reading view in this app uses. Runs once per mount (and again if the
- * configured vault set changes), never renders a partial `Vault` while a read is in flight — the
+ * The one hook every vault-reading view in this app uses. Runs once per mount and again on
+ * `reloadVaults()`, never renders a partial `Vault` while a read is in flight — the
  * `Fetched` union (`apps/web/src/freshness.mjs`) is what stands in for "no data yet" instead of a
  * default that would print as a real, and wrong, number.
  */
 export function useLiveVaults(): Fetched<readonly Vault[]> {
   const [state, setState] = useState<Fetched<readonly Vault[]>>(() => loading());
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    const reload = () => setReloadKey((n) => n + 1);
+    reloaders.add(reload);
+    return () => {
+      reloaders.delete(reload);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -531,7 +547,9 @@ export function useLiveVaults(): Fetched<readonly Vault[]> {
       );
       return;
     }
-    setState(loading());
+    // A reload keeps the last read on screen: blanking it would unmount the panel showing the
+    // transaction's hash.
+    if (reloadKey === 0) setState(loading());
     fetchLiveVaults(cfg)
       .then((vaults) => {
         if (cancelled) return;
@@ -539,12 +557,12 @@ export function useLiveVaults(): Fetched<readonly Vault[]> {
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setState(describeError(err));
+        if (reloadKey === 0) setState(describeError(err));
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadKey]);
 
   return state;
 }

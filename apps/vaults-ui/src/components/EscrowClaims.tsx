@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { Address } from 'viem';
 import { VAULT_VIEWS } from '@chain/abis';
-import { assembleClaimableEscrow, planClaimableEscrow, shortAddress, type Vault } from '../lib/atlas';
+import { assembleClaimableEscrow, formatUnits, planClaimableEscrow, shortAddress, type Vault } from '../lib/atlas';
 import { readVaultAddresses, sendClaimEscrowed } from '../lib/chain-actions';
+import { escrowDecimals } from '../lib/escrow-amount';
 import { confirmTx, replacedLine, submittedLine, unconfirmedLine } from '../lib/tx-status';
 import { useWallet } from '../lib/wallet';
 
@@ -186,10 +187,11 @@ export function EscrowClaims({ vault }: Props) {
           <tbody>
             {claimable.map((c) => {
               const flow = claim[c.asset] ?? IDLE;
+              const decimals = escrowDecimals(c.asset, usdc, vault.basket);
               return (
                 <tr key={c.asset}>
                   <th scope="row">{shortAddress(c.asset)}</th>
-                  <td className="num">{c.amount.toString()}</td>
+                  <td className="num">{decimals === null ? c.amount.toString() : formatUnits(c.amount, decimals)}</td>
                   <td>
                     <button type="button" disabled={flow.busy} onClick={() => handleClaim(c.asset)}>
                       {flow.busy ? 'Claiming…' : 'Claim'}

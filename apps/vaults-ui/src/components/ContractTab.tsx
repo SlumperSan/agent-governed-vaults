@@ -15,11 +15,13 @@ import {
   planClaimableEscrow,
   planWiringLockCore,
   planWiringLockSubVaultFactory,
+  formatUnits,
   shortAddress,
   type ClaimableEscrowEntry,
   type UnreadEscrowEntry,
   type Vault,
 } from '../lib/atlas';
+import { escrowDecimals } from '../lib/escrow-amount';
 import { readVaultAddresses } from '../lib/chain-actions';
 import { useWallet } from '../lib/wallet';
 
@@ -260,6 +262,11 @@ export function ContractTab({ vault }: Props) {
     return leg?.symbol || shortAddress(asset);
   }
 
+  function claimAmount(c: ClaimableEscrowEntry): string {
+    const decimals = escrowDecimals(c.asset, addrs?.usdc, vault.basket);
+    return decimals === null ? c.amount.toString() : formatUnits(c.amount, decimals);
+  }
+
   // Row 6 — the basket leg's own safety tri-state, already merged onto `vault.basket` by
   // `assembleVault` (card #32) — no extra read needed here.
   const leg = vault.basket.length === 1 ? vault.basket[0] : undefined;
@@ -284,7 +291,7 @@ export function ContractTab({ vault }: Props) {
               reverts on chain anyway, your balance stays escrowed but you still pay the gas fee
               for that transaction. The only cost of claiming is the gas fee for the transaction,
               and USDC is the gas token on Arc.{' '}
-              <span className="mono dim">({c.amount.toString()})</span>
+              <span className="mono dim">({claimAmount(c)})</span>
             </p>
           ))
         : null}
