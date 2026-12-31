@@ -16,9 +16,9 @@
 export const SDN_ADDRESS_DATA = {
   sourceUrl: "https://www.treasury.gov/ofac/downloads/sdn.xml",
   sourceUrlNote: 'OFAC\'s own published redirect to the current SDN.XML export; resolves to the latest publication, never a dated snapshot.',
-  fetchedAt: "2026-11-24T22:35:02.457Z",
-  sdnPublishDate: "11/23/2026",
-  sdnRecordCount: "19629",
+  fetchedAt: "2026-12-31T02:00:31.738Z",
+  sdnPublishDate: "12/18/2026",
+  sdnRecordCount: "19635",
   digitalCurrencyIdTypesSeen: {
     "Digital Currency Address - TRX": 273,
     "Digital Currency Address - XMR": 11,
