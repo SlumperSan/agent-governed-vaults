@@ -29,7 +29,7 @@ test('amount input: the components get the shared parseUnits', () => {
 });
 
 test('escrowed balance: scaled by the asset decimals, not printed in base units', async () => {
-  const { escrowDecimals } = await import('../src/lib/escrow-amount.ts');
+  const { escrowDecimals } = await import('../src/lib/tx-status.ts');
   const usdc = '0xAAAAaaaaAAAAaaaaAAAAaaaaAAAAaaaaAAAAaaaa';
   const btc = '0xbbbbBBBBbbbbBBBBbbbbBBBBbbbbBBBBbbbbBBBB';
   const basket = [{ address: btc, assetUnit: 100_000_000n }];
@@ -40,7 +40,7 @@ test('escrowed balance: scaled by the asset decimals, not printed in base units'
 });
 
 test('escrowed balance: the printed figure is scaled, and raw only for an unknown asset', async () => {
-  const { escrowAmount } = await import('../src/lib/escrow-amount.ts');
+  const { escrowAmount } = await import('../src/lib/tx-status.ts');
   const usdc = '0x' + 'a'.repeat(40);
   assert.equal(escrowAmount(1_500_000n, usdc, usdc, [], formatUnits), '1.50');
   assert.equal(escrowAmount(1_500_000n, '0x' + 'c'.repeat(40), usdc, [], formatUnits), '1500000');

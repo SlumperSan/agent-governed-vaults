@@ -20,6 +20,9 @@
  * `to`, `value` and `input` as the replaced transaction) AND its hash is the receipt's. A
  * `cancelled` or `replaced` transaction, or a mismatch nothing explains, is `replaced`: the
  * original did not run as sent, so nothing is confirmed.
+ *
+ * The escrowed balance formatting at the end of this file is here for the same reason `confirmTx`
+ * is: no imports, so plain `node --test` runs it.
  */
 export type TxOutcome =
   | { readonly state: 'confirmed'; readonly hash: `0x${string}` }
@@ -124,4 +127,32 @@ export async function requireConfirmed(
     throw new Error(`The ${label} was replaced from your wallet, so nothing is confirmed for ${hash} and no ${next} was sent. Check your wallet before retrying.`);
   }
   throw new Error(`Could not confirm the ${label} yet (${outcome.detail}). No ${next} was sent; check ${hash} before retrying.`);
+}
+
+/**
+ * Decimals of an escrowed asset. `claimable` is in the token's own base units: 6 for the vault's
+ * USDC, and `assetUnit` (10 ** decimals, read from the vault) for a basket leg. `null` when the
+ * asset is neither, so the caller shows the raw figure rather than a guessed scale.
+ */
+export function escrowDecimals(
+  asset: string,
+  usdc: string | null | undefined,
+  basket: readonly { readonly address: string; readonly assetUnit: bigint }[],
+): number | null {
+  const a = asset.toLowerCase();
+  if (usdc && a === usdc.toLowerCase()) return 6;
+  const leg = basket.find((l) => l.address.toLowerCase() === a);
+  return leg ? leg.assetUnit.toString().length - 1 : null;
+}
+
+/** An escrowed balance as both views print it: in the asset's decimals, or raw when unknown. */
+export function escrowAmount(
+  amount: bigint,
+  asset: string,
+  usdc: string | null | undefined,
+  basket: readonly { readonly address: string; readonly assetUnit: bigint }[],
+  format: (value: bigint, decimals: number) => string,
+): string {
+  const decimals = escrowDecimals(asset, usdc, basket);
+  return decimals === null ? amount.toString() : format(amount, decimals);
 }

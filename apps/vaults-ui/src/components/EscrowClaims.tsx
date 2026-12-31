@@ -3,8 +3,7 @@ import type { Address } from 'viem';
 import { VAULT_VIEWS } from '@chain/abis';
 import { assembleClaimableEscrow, formatUnits, planClaimableEscrow, shortAddress, type Vault } from '../lib/atlas';
 import { readVaultAddresses, sendClaimEscrowed } from '../lib/chain-actions';
-import { escrowAmount } from '../lib/escrow-amount';
-import { confirmTx, replacedLine, submittedLine, unconfirmedLine } from '../lib/tx-status';
+import { confirmTx, escrowAmount, replacedLine, submittedLine, unconfirmedLine } from '../lib/tx-status';
 import { useWallet } from '../lib/wallet';
 
 interface Props {

@@ -21,7 +21,7 @@ import {
   type UnreadEscrowEntry,
   type Vault,
 } from '../lib/atlas';
-import { escrowAmount } from '../lib/escrow-amount';
+import { escrowAmount } from '../lib/tx-status';
 import { readVaultAddresses } from '../lib/chain-actions';
 import { useWallet } from '../lib/wallet';
 
