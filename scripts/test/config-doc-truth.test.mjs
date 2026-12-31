@@ -500,19 +500,16 @@ const SEQUENCER_FAILS_CLOSED = [
  * this guard exists to stop is a reader believing the RUNTIME protects them, and a sentence that
  * names deploy-time enforcement is telling them the truth about where the protection lives.
  */
-// COMPANION GUARD, 2026-09-04 — read this before trusting the exemption below.
+// THE EXEMPTION BELOW IS OPEN, so read this before trusting it.
 //
-// This escape hatch says: a sentence attributing the enforcement to DEPLOY time is making the true
-// claim, so let it through. That was airtight while `requiresSequencerUptimeFeed` covered every
-// chain but local and Base Sepolia. It is not any more: chain 4663 is exempt, so on the chain the
-// protocol is deployed on there is no deploy-time enforcement either, and a sentence saying "mandatory,
-// enforced at deploy time" now walks past this guard while being false about that chain.
+// It lets through a sentence that attributes the enforcement to DEPLOY time. That is only a true
+// claim for a chain where `requiresSequencerUptimeFeed` returns true. It returns false for local
+// 31337, Base Sepolia 84532, Robinhood Chain 4663, Arc 5042, Ethereum 1 and Polygon 137, and the
+// protocol is deployed on Arc. So "mandatory, enforced at deploy time" passes this guard while
+// being false about those chains.
 //
-// The leg that closes it is NOT here, deliberately — it needs the deployment record to be
-// meaningful, and this suite must not depend on a file that only exists after a broadcast. It is
-// `scripts/test/claims-robinhood-deployment.test.mjs`, "every sentence crediting deploy-time
-// enforcement of the sequencer feed says which chains it does not cover". If that file is ever
-// deleted, this exemption is open again.
+// No test closes this now. `scripts/test/claims-robinhood-deployment.test.mjs` checked such
+// sentences against the 4663 exemption, and it was removed when Robinhood Chain was dropped.
 const SEQ_DEPLOY_TIME_ENFORCEMENT = /deploy[- ]time|deploy script|at deploy|DeployChainlinkOracle|verify-chainlink-oracle/i;
 
 /**
@@ -539,10 +536,10 @@ const SEQ_NEGATED = /\b(?:never|not|n't|cannot|can not)\s+(?:\w+\s+){0,3}(?:reve
  *
  * "Mandatory" is still TRUE and the corrected prose keeps it — the enforcement is just elsewhere.
  * `DeployChainlinkOracle.s.sol` requires a non-zero sequencer on every chain but the ids on its
- * exempt allowlist (local 31337, Base Sepolia 84532 and, since 2026-09-04, Robinhood Chain 4663,
- * for which Chainlink publishes no uptime feed), checked before any other config and with no env
- * override. The set itself is pinned by scripts/test/verify-chainlink-oracle.test.mjs; this test
- * only asserts that the guard still exists.
+ * exempt allowlist (local 31337, Base Sepolia 84532, Robinhood Chain 4663, Arc 5042, Ethereum 1
+ * and Polygon 137), checked before any other config and with no env override. The set itself is
+ * pinned by scripts/test/verify-chainlink-oracle.test.mjs; this test only asserts that the guard
+ * still exists.
  *
  * This binds all three legs, so the prose cannot drift from the code in either direction.
  */

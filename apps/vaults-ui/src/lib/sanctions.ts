@@ -47,14 +47,26 @@ export function isSanctionedAddress(address: string | null | undefined): boolean
   return SDN_ADDRESS_SET.has(address.toLowerCase());
 }
 
-/** Milliseconds-based, so a test can pass a fixed `now` rather than depending on the real clock. */
+// One day: callers compare this with their own clock (often a member's browser), and it can add at most one day to the limit below.
+const CLOCK_ALLOWANCE_DAYS = 1;
+
+/**
+ * Milliseconds-based, so a test can pass a fixed `now` rather than depending on the real clock.
+ * A `fetchedAt` that does not parse, or is in the future by more than the allowance, returns
+ * `Infinity`: its age is unknown, so every comparison with the ceiling treats the list as stale.
+ * "Future" means later than both `now` and the real clock, so a test asking about an earlier
+ * moment gets a negative age rather than a refusal. Production passes the real clock or nothing.
+ */
 export function sdnListAgeDays(now: number = Date.now()): number {
   const fetchedMs = Date.parse(SDN_ADDRESS_DATA.fetchedAt);
-  return (now - fetchedMs) / 86_400_000;
+  // A date that does not parse is NaN, which fails this comparison too.
+  const usable = fetchedMs <= Math.max(now, Date.now()) + CLOCK_ALLOWANCE_DAYS * 86_400_000;
+  return usable ? (now - fetchedMs) / 86_400_000 : Infinity;
 }
 
 /**
- * Throws when the vendored list is older than `SDN_LIST_MAX_AGE_DAYS` — called from
+ * Throws when the vendored list is older than `SDN_LIST_MAX_AGE_DAYS`, or its `fetchedAt` cannot
+ * be trusted (see `sdnListAgeDays`) — called from
  * `apps/vaults-ui/test/sanctions.test.mjs`'s real-clock test, which runs in `npm run gate`
  * (`test:backend`), so a rotting list fails the gate rather than silently under-screening
  * forever. THIS ALONE IS CI-TIME ONLY, and reads the real clock only when a caller omits `now` —
@@ -65,6 +77,12 @@ export function sdnListAgeDays(now: number = Date.now()): number {
  */
 export function assertSdnListFresh(now?: number): void {
   const age = sdnListAgeDays(now);
+  if (age === Infinity) {
+    throw new Error(
+      `sanctions.ts: the vendored SDN address list's fetch date ("${SDN_ADDRESS_DATA.fetchedAt}") is not a readable date, or is in the future. ` +
+        'Re-run apps/vaults-ui/scripts/build-sdn-list.mjs on a machine with a correct clock and commit the refreshed src/lib/sdn-addresses.ts.',
+    );
+  }
   if (age > SDN_LIST_MAX_AGE_DAYS) {
     throw new Error(
       `sanctions.ts: the vendored SDN address list is ${Math.floor(age)} day(s) old (fetched ${SDN_ADDRESS_DATA.fetchedAt}), ` +

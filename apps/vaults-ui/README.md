@@ -98,11 +98,12 @@ The rest, unchanged and still worth knowing:
   directory, which is why it lives in `public/` and not beside `wrangler.toml`. `test/csp.test.mjs`
   asserts it lands at `dist/_headers` byte-identically and that the policy still matches what the
   build emits, so a deploy that would have shipped no policy reds in the gate instead.
-- **There is no `functions/` directory and there should not be one.** Pages bundles Functions
-  relative to the directory wrangler runs in, which is why `apps/site` keeps its `wrangler.toml`
-  beside `apps/site/functions`. This app has no Function and needs none. `apps/app/README.md`
-  records the hazard from the other side: Pages picks up a Functions bundle from the working
-  directory if one is sitting there.
+- **Run the deploy from `apps/vaults-ui`, or the country block is left out.** The block lives in
+  `functions/_middleware.js`. Pages bundles Functions from `./functions` relative to the directory
+  wrangler runs in, not from `dist`, so a deploy started from another directory does not pick it up.
+  That is why the command above changes directory first. `apps/app/README.md` records the hazard
+  from the other side: Pages picks up a Functions bundle from the working directory if one is
+  sitting there.
 - **`connect-src` already names an RPC origin** (`https://rpc.mainnet.arc.io`, Arc mainnet — see
   "What it renders from" above), because this app now reads a chain rather than bundling fixtures.
   **Before deploying against a different `VITE_RPC_URL`, update `public/_headers`' `connect-src` to
