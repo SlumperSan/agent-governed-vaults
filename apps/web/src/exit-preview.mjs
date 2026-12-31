@@ -4,11 +4,12 @@
  * term for term, in BigInt.
  *
  * Why term for term: every `/` in Solidity floors, so the ORDER matters. The contract computes
- *   slice_i = assetBalance[a] * burnShares / totalShares * keepBps / BPS
- * and an algebraically-identical reordering (`* keepBps / BPS` first) returns a different integer.
+ *   slice_i = assetBalance[a] * (burnShares * keepBps) / (totalShares * BPS)
+ * with ONE division, and splitting it (`/ totalShares` first, then `* keepBps / BPS`) returns a
+ * different integer. The cash leg has the same shape.
  * A preview that is off by dust from the settlement is a preview the user cannot trust, so this
- * module reproduces the expression rather than simplifying it. See test/exit-preview.test.mjs,
- * which pins a deliberately-truncating case.
+ * module reproduces the expression rather than rearranging it. See test/exit-preview.test.mjs,
+ * which pins deliberately-truncating cases.
  *
  * Scope, stated honestly: this models the common path — a vault whose exit is covered by idle
  * USDC plus basket slices. `_settleExit`'s child-unwind shortfall loop (SV-5) is NOT modelled;
@@ -138,8 +139,10 @@ export function previewExit(p) {
   const childValWad = toBig(p.childValueWad ?? 0n) ?? 0n;
 
   // ── contract order, preserved exactly ──
-  // cashTargetWad = (idleUsdc * usdcScalar + childValTotalWad) * burnShares / ts * keepBps / BPS
-  const cashTargetWad = (((idle * USDC_SCALAR + childValWad) * burn) / ts) * keepBps / BPS;
+  // cashTargetWad = (idleUsdc * usdcScalar + childValTotalWad) * burnKeep / tsBps
+  const tsBps = ts * BPS;
+  const burnKeep = burn * keepBps;
+  const cashTargetWad = ((idle * USDC_SCALAR + childValWad) * burnKeep) / tsBps;
   let usdcPay = cashTargetWad / USDC_SCALAR;
   if (usdcPay > idle) usdcPay = idle; // capped at idle; the remainder unwinds children (SV-5)
   const shortfallWad = cashTargetWad - usdcPay * USDC_SCALAR;
@@ -151,8 +154,8 @@ export function previewExit(p) {
   for (const a of p.basket ?? []) {
     const bal = toBig(a.balance);
     if (bal === null) { valueComplete = false; continue; }
-    // slice = assetBalance * burnShares / ts * keepBps / BPS
-    const amount = ((bal * burn) / ts) * keepBps / BPS;
+    // slice = assetBalance * burnKeep / tsBps
+    const amount = (bal * burnKeep) / tsBps;
     const price = toBig(a.priceWad ?? null);
     let valueWad = null;
     if (price !== null && Number.isInteger(a.decimals)) {
