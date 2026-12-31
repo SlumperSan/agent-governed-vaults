@@ -1,5 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { afterRead, readClient, txSignal } from './post-tx';
+import { useEffect, useState } from 'react';
 import { createPublicClient, http, type PublicClient } from 'viem';
 import { assertChainBinding } from '@chain/binding';
 import {
@@ -507,20 +506,14 @@ export async function fetchLiveVaults(cfg: LiveConfig, client?: PublicClient): P
   return vaults.map((v) => ({ ...v, blockNumber }));
 }
 
-/** Changes when a transaction settles. Anything showing balances reads again. */
-export function useSettled() {
-  return useSyncExternalStore(txSignal.subscribe, txSignal.current, txSignal.current);
-}
-
 /**
- * The one hook every vault-reading view in this app uses. Runs once per mount and again when a
- * transaction settles, never renders a partial `Vault` while a read is in flight — the
+ * The one hook every vault-reading view in this app uses. Runs once per mount (and again if the
+ * configured vault set changes), never renders a partial `Vault` while a read is in flight — the
  * `Fetched` union (`apps/web/src/freshness.mjs`) is what stands in for "no data yet" instead of a
  * default that would print as a real, and wrong, number.
  */
 export function useLiveVaults(): Fetched<readonly Vault[]> {
   const [state, setState] = useState<Fetched<readonly Vault[]>>(() => loading());
-  const settled = useSettled();
 
   useEffect(() => {
     let cancelled = false;
@@ -538,23 +531,20 @@ export function useLiveVaults(): Fetched<readonly Vault[]> {
       );
       return;
     }
-    // `afterRead` keeps the last good read on screen: blanking it would unmount the panel showing
-    // the transaction's hash.
-    buildBoundClient(cfg)
-      .then((client) => readClient(client, settled.block))
-      .then((client) => fetchLiveVaults(cfg, client))
+    setState(loading());
+    fetchLiveVaults(cfg)
       .then((vaults) => {
         if (cancelled) return;
-        setState((prev) => afterRead(prev, ready(vaults, { chainId: cfg.chainId, rpcUrl: cfg.rpcUrl })));
+        setState(ready(vaults, { chainId: cfg.chainId, rpcUrl: cfg.rpcUrl }));
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setState((prev) => afterRead(prev, describeError(err)));
+        setState(describeError(err));
       });
     return () => {
       cancelled = true;
     };
-  }, [settled]);
+  }, []);
 
   return state;
 }

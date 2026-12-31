@@ -45,8 +45,6 @@ import {
   type ExitGateInputs,
   type PoolSizeImpactInputs,
 } from '../lib/chain-actions';
-import { useSettled } from '../lib/live-vaults';
-import { afterTx, readClient, samePair, txSignal } from '../lib/post-tx';
 import { confirmTx, replacedLine, submittedLine, unconfirmedLine } from '../lib/tx-status';
 import { CONNECT_PROMPT_DEPOSITS_CLOSED, depositsClosedNotice } from '../lib/vault-policy';
 import { useWallet } from '../lib/wallet';
@@ -144,8 +142,6 @@ export function MemberActions({ vault }: Props) {
   const [exitGate, setExitGate] = useState<ExitGateInputs | null>(null);
 
   const [depositStatus, setDepositStatus] = useState<DepositStatus | null>(null);
-  // Changes when a transaction settles; the member reads below depend on it.
-  const settled = useSettled();
 
   // Terms of Use clickwrap (card #214). `termsHash` is null until `termsTextSha256()` resolves —
   // renderToString/first paint never has it, so `termsAccepted` must stay false (never true) while
@@ -201,50 +197,33 @@ export function MemberActions({ vault }: Props) {
       return;
     }
     let cancelled = false;
-    // Not before the last receipt's block: a lagging node must not answer with old balances.
-    readClient(publicClient, settled.block)
-      .then((publicClient) => {
+    readVaultAddresses(publicClient, vaultAddr)
+      .then((a) => { if (!cancelled) { setAddrs(a); setAddrErr(null); } })
+      .catch((e: unknown) => { if (!cancelled) setAddrErr(e instanceof Error ? e.message : String(e)); });
+    readMemberShares(publicClient, vaultAddr, address as Address)
+      .then((s) => { if (!cancelled) setShares(s); })
+      .catch(() => { if (!cancelled) setShares(null); });
+    // Feeds creatorGateRefusal/exitFeeCeiling (wallet-refusals.mjs). readExitGateInputs resolves
+    // each of its seven reads independently (Promise.allSettled) and nulls only the ones that
+    // actually failed, so one reverting call (an older vault, a transient RPC error) narrows the
+    // refusal check's confidence for that ONE field rather than for the whole exit gate — the
+    // .catch below is only the outer fallback for readExitGateInputs itself throwing.
+    readExitGateInputs(publicClient, vaultAddr, address as Address)
+      .then((g) => { if (!cancelled) setExitGate(g); })
+      .catch(() => { if (!cancelled) setExitGate(null); });
+    readDepositStatusInputs(publicClient, vaultAddr, address as Address)
+      .then((d) => {
         if (cancelled) return;
-        readVaultAddresses(publicClient, vaultAddr)
-          .then((a) => {
-            if (cancelled) return;
-            // Same pair keeps the same object: a new one re-runs the vote-custody effect below,
-            // which asks the wallet for a signature.
-            setAddrs((prev) => samePair(prev, a));
-            setAddrErr(null);
-          })
-          .catch((e: unknown) => { if (!cancelled) setAddrErr(e instanceof Error ? e.message : String(e)); });
-        readMemberShares(publicClient, vaultAddr, address as Address)
-          .then((s) => { if (!cancelled) setShares(s); })
-          .catch(() => { if (!cancelled) setShares(null); });
-        // Feeds creatorGateRefusal/exitFeeCeiling (wallet-refusals.mjs). readExitGateInputs resolves
-        // each of its seven reads independently (Promise.allSettled) and nulls only the ones that
-        // actually failed, so one reverting call (an older vault, a transient RPC error) narrows the
-        // refusal check's confidence for that ONE field rather than for the whole exit gate — the
-        // .catch below is only the outer fallback for readExitGateInputs itself throwing.
-        readExitGateInputs(publicClient, vaultAddr, address as Address)
-          .then((g) => { if (!cancelled) setExitGate(g); })
-          .catch(() => { if (!cancelled) setExitGate(null); });
-        readDepositStatusInputs(publicClient, vaultAddr, address as Address)
-          .then((d) => {
-            if (cancelled) return;
-            setDepositStatus(classifyDepositStatus({
-              pendingAmountUsdc: d.pendingAmountUsdc,
-              availableAt: d.availableAt,
-              sharesOf: d.sharesOf,
-              now: nowSec(),
-            }));
-          })
-          .catch(() => { if (!cancelled) setDepositStatus(null); });
+        setDepositStatus(classifyDepositStatus({
+          pendingAmountUsdc: d.pendingAmountUsdc,
+          availableAt: d.availableAt,
+          sharesOf: d.sharesOf,
+          now: nowSec(),
+        }));
       })
-      .catch(() => {
-        if (cancelled) return;
-        setShares(null);
-        setExitGate(null);
-        setDepositStatus(null);
-      });
+      .catch(() => { if (!cancelled) setDepositStatus(null); });
     return () => { cancelled = true; };
-  }, [connected, address, vaultAddr, publicClient, settled]);
+  }, [connected, address, vaultAddr, publicClient]);
 
   // Governance address arrives one read later than the vault's own address, so pending-execution
   // and vote-custody reads run once it is known.
@@ -290,15 +269,6 @@ export function MemberActions({ vault }: Props) {
     );
   }
 
-  // The figures read before the transaction are not current after it, whatever its outcome:
-  // drop them (unread blocks the next signature) and read again.
-  function rereadAfterTx(block: bigint | null) {
-    setShares(null);
-    setDepositStatus(null);
-    setExitGate(null);
-    txSignal.emit(block);
-  }
-
   async function handleDeposit() {
     if (closedNotice !== null) return;
     if (!connected || !walletClient || !address) return;
@@ -307,7 +277,7 @@ export function MemberActions({ vault }: Props) {
     setDeposit({ busy: true, message: 'Approving…', error: null });
     try {
       const r = await sendDeposit(publicClient, walletClient, address as Address, vaultAddr as Address, parsed.value);
-      const ok = await afterTx(publicClient, async (publicClient) => await settleFlow(publicClient, setDeposit, 'deposit', r.depositHash, (h) => `Deposited. approve ${r.approvalHash} · deposit ${h}`, 'deposit'), rereadAfterTx);
+      const ok = await settleFlow(publicClient, setDeposit, 'deposit', r.depositHash, (h) => `Deposited. approve ${r.approvalHash} · deposit ${h}`, 'deposit');
       if (ok) setDepositInput('');
     } catch (e) {
       setDeposit({ busy: false, message: null, error: e instanceof Error ? e.message : String(e) });
@@ -321,7 +291,7 @@ export function MemberActions({ vault }: Props) {
     setExit({ busy: true, message: null, error: null });
     try {
       const r = await sendRequestExit(publicClient, walletClient, address as Address, vaultAddr as Address, parsed.value);
-      const ok = await afterTx(publicClient, async (publicClient) => await settleFlow(publicClient, setExit, 'requestExit', r.exitHash, (h) => `Exit requested. requestExit ${h}`, 'exit request'), rereadAfterTx);
+      const ok = await settleFlow(publicClient, setExit, 'requestExit', r.exitHash, (h) => `Exit requested. requestExit ${h}`, 'exit request');
       if (ok) setExitInput('');
     } catch (e) {
       setExit({ busy: false, message: null, error: e instanceof Error ? e.message : String(e) });

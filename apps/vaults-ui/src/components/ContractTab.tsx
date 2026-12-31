@@ -22,8 +22,6 @@ import {
   type Vault,
 } from '../lib/atlas';
 import { escrowAmount } from '../lib/escrow-amount';
-import { useSettled } from '../lib/live-vaults';
-import { readClient } from '../lib/post-tx';
 import { readVaultAddresses } from '../lib/chain-actions';
 import { useWallet } from '../lib/wallet';
 
@@ -201,7 +199,6 @@ export function ContractTab({ vault }: Props) {
   const [claimable, setClaimable] = useState<readonly ClaimableEscrowEntry[] | null>(null);
   const [unread, setUnread] = useState<readonly UnreadEscrowEntry[]>([]);
   const [row6bError, setRow6bError] = useState<string | null>(null);
-  const settled = useSettled();
 
   useEffect(() => {
     // No wallet connected — the ENTIRE row family is absent, not "connect to check"
@@ -228,13 +225,11 @@ export function ContractTab({ vault }: Props) {
     let cancelled = false;
     const assets = [addrs.usdc, ...vault.basket.map((l) => l.address as Address)];
     const planned = planClaimableEscrow(vaultAddr, address, assets);
-    readClient(publicClient, settled.block)
-      .then((reads) =>
-        reads.multicall({
-          contracts: planned.map((c) => ({ address: c.address as Address, abi: VAULT_VIEWS, functionName: c.fn, args: c.args })),
-          allowFailure: true,
-        }),
-      )
+    publicClient
+      .multicall({
+        contracts: planned.map((c) => ({ address: c.address as Address, abi: VAULT_VIEWS, functionName: c.fn, args: c.args })),
+        allowFailure: true,
+      })
       .then((results) => {
         if (cancelled) return;
         const readAt = Math.floor(Date.now() / 1000);
@@ -257,7 +252,7 @@ export function ContractTab({ vault }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [connected, address, addrs?.usdc, addrsError, publicClient, vaultAddr, vault.basket, settled]);
+  }, [connected, address, addrs?.usdc, addrsError, publicClient, vaultAddr, vault.basket]);
 
   /** `USDC` for the vault's own USDC leg (not a basket entry, so it carries no `symbol`), else the
    *  matching basket leg's symbol, else a short address — never a blank label. */
