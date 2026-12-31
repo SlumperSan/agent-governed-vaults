@@ -100,16 +100,18 @@ export function formatReport(report) {
  */
 export function parseArgs(argv, env = {}) {
   let dir = env.HEARTBEAT_DIR || defaultHeartbeatDir(env);
-  let maxAgeMs = env.HEARTBEAT_MAX_AGE_MS ? Number(env.HEARTBEAT_MAX_AGE_MS) : null;
+  // Number('  ') is 0, a budget every heartbeat older than 0 ms misses. A blank variable is unset; a blank flag is a mistake.
+  let maxAgeMs = env.HEARTBEAT_MAX_AGE_MS?.trim() ? Number(env.HEARTBEAT_MAX_AGE_MS) : null;
   const services = [];
   for (const a of argv) {
     if (a.startsWith('--dir=')) dir = a.slice(6);
-    else if (a.startsWith('--max-age-ms=')) maxAgeMs = Number(a.slice(13));
+    else if (a.startsWith('--max-age-ms=')) maxAgeMs = a.slice(13).trim() ? Number(a.slice(13)) : NaN;
     else if (a === '--help' || a === '-h') return { help: true, dir, maxAgeMs, services: DEFAULT_SERVICES };
     else if (a.startsWith('-')) throw new Error(`ops-check: unknown flag ${a}`);
     else services.push(a);
   }
-  if (maxAgeMs != null && !Number.isFinite(maxAgeMs)) throw new Error('ops-check: max-age-ms must be a number');
+  if (maxAgeMs != null && !(Number.isFinite(maxAgeMs) && maxAgeMs >= 0))
+    throw new Error('ops-check: max-age-ms must be a number, zero or more');
   const listed = services.length ? services : (env.OPS_CHECK_SERVICES ? env.OPS_CHECK_SERVICES.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_SERVICES);
   return { help: false, dir, maxAgeMs, services: listed };
 }
