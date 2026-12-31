@@ -439,6 +439,39 @@ test('a stuck heartbeat write is given up and counted, and the next tick beats a
   });
 });
 
+test('a heartbeat rename that never settles costs one reload, and later ticks keep serving newer files', bounded, async (t) => {
+  await withSnapshot(async ({ save, build }) => {
+    await save(100);
+    const app = await build();
+    assert.equal(await app.reload(), true);
+    const beat = await beatOnDisk(app);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    const stuck = gate();
+    const { rename } = fsPromises;
+    const restore = () => { fsPromises.rename = rename; syncBuiltinESMExports(); };
+    fsPromises.rename = async (from, to) => {
+      if (to !== app.heartbeat.path) return rename(from, to);
+      restore();
+      // Never released.
+      return stuck.wait();
+    };
+    syncBuiltinESMExports();
+    try {
+      await giveUp(t, app, stuck);
+      for (const block of [101, 102, 103, 104, 105]) {
+        await save(block);
+        assert.equal(await app.reload(), true, `reload to block ${block}`);
+        assert.equal(app.state.lastBlock, block);
+      }
+      assert.equal(failures(app), 1);
+      assert.equal(await beatOnDisk(app), beat, 'the heartbeat stays stale meanwhile');
+    } finally {
+      restore();
+    }
+  });
+});
+
 test('the limit timer does not keep the process alive', bounded, async (t) => {
   await withSnapshot(async ({ save, build }) => {
     await save(100);
