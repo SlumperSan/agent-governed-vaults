@@ -1,13 +1,13 @@
 // @ts-check
 /**
  * Boot-time numeric env parsing, and what a reload does when the snapshot file goes missing, is
- * replaced mid-read, or is read slowly.
+ * replaced mid-read, is read slowly, or never finishes reading.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import fsPromises, { mkdtemp, rename, rm, utimes } from 'node:fs/promises';
+import fsPromises, { mkdtemp, readFile, rename, rm, utimes } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveApiConfig, buildApiServer } from '../src/serve.mjs';
@@ -129,9 +129,10 @@ test('a reload with no snapshot yet is not a failure (the indexer has not writte
 
 /**
  * Run `before` and `after` around the next read of `path`, through `readFile` or through an opened
- * handle (`after` then runs when the handle closes). Every later read is untouched.
+ * handle (`during` then runs inside the handle's read and `after` when it closes). Every later read
+ * is untouched. An `open` of `path` without 'r' throws, so a changed caller cannot skip the hooks.
  */
-function aroundNextRead(path, { before = async () => {}, after = async () => {} }) {
+function aroundNextRead(path, { before = async () => {}, during = async () => {}, after = async () => {} }) {
   const { open, readFile } = fsPromises;
   const restore = () => {
     Object.assign(fsPromises, { open, readFile });
@@ -144,13 +145,16 @@ function aroundNextRead(path, { before = async () => {}, after = async () => {} 
     try { return await readFile(p, ...rest); } finally { await after(); }
   };
   fsPromises.open = async (p, flags, ...rest) => {
-    if (p !== path || flags !== 'r') return open(p, flags, ...rest);
+    if (p !== path) return open(p, flags, ...rest);
+    assert.equal(flags, 'r', 'aroundNextRead expects the snapshot to be opened with r');
     restore();
     await before();
     let handle;
     try { handle = await open(p, flags, ...rest); } catch (err) { await after(); throw err; }
     const close = handle.close.bind(handle);
     handle.close = async () => { await close(); await after(); };
+    const read = handle.readFile.bind(handle);
+    handle.readFile = async (...args) => { await during(); return read(...args); };
     return handle;
   };
   syncBuiltinESMExports();
@@ -229,7 +233,7 @@ test('a slow reload cannot put an older snapshot back over a newer one', async (
     hook({ after: () => { reached.resolve(); return held.promise; } });
 
     const slow = app.reload();
-    await reached.promise;
+    await arrive({ reached: reached.promise }, slow);
     await save(102);
     let servedByNext = 0;
     const next = app.reload().then(() => { servedByNext = app.state.lastBlock; });
@@ -240,5 +244,228 @@ test('a slow reload cannot put an older snapshot back over a newer one', async (
     assert.ok(app.state.lastBlock >= servedByNext, `served ${servedByNext}, then went back to ${app.state.lastBlock}`);
     assert.equal(await app.reload(), true);
     assert.equal(app.state.lastBlock, 102);
+  });
+});
+
+const LIMIT_MS = 10_000;
+const bounded = { timeout: 5_000 };
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+/** A hook that reports when it is reached and then waits to be released or failed. */
+function gate() {
+  const reached = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  return {
+    reached: reached.promise,
+    wait: () => { reached.resolve(); return held.promise; },
+    release: () => held.resolve(),
+    fail: (err) => held.reject(err),
+  };
+}
+
+const failures = (app) => app.metrics.get('vault_api_snapshot_reload_failures_total');
+const beatOnDisk = (app) => readFile(app.heartbeat.path, 'utf8');
+
+/** Wait until `pending` reaches `stuck`; fail at once, not at the test timeout, if it settles first. */
+const arrive = (stuck, pending) =>
+  Promise.race([stuck.reached, pending.then(() => assert.fail('the hooked read was never reached'))]);
+
+/** Start a reload that stops at `stuck` and let the limit pass. */
+async function giveUp(t, app, stuck) {
+  const reload = app.reload();
+  await arrive(stuck, reload);
+  t.mock.timers.tick(LIMIT_MS);
+  assert.equal(await reload, false);
+}
+
+for (const [where, phase] of [['opening', 'before'], ['reading', 'during']]) {
+  test(`a read stuck while ${where} is given up, and a later tick serves the newer file`, bounded, async (t) => {
+    await withSnapshot(async ({ statePath, save, build, hook }) => {
+      await save(100);
+      const app = await build();
+      assert.equal(await app.reload(), true);
+      const beat = await beatOnDisk(app);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+
+      const stuck = gate();
+      hook({ [phase]: stuck.wait });
+      await giveUp(t, app, stuck);
+      assert.equal(failures(app), 1);
+      assert.equal(await beatOnDisk(app), beat);
+
+      // Windows will not rename over a file the stuck read still holds open, so move it aside first.
+      await rename(statePath, `${statePath}.held`);
+      await save(101);
+      assert.equal(await app.reload(), true);
+      assert.equal(app.state.lastBlock, 101);
+      stuck.release();
+    });
+  });
+}
+
+for (const [name, phase] of [['older content', 'after'], ['content newer than what is served', 'before']]) {
+  test(`a given-up read that finishes later with ${name} changes nothing`, bounded, async (t) => {
+    await withSnapshot(async ({ statePath, save, build, hook }) => {
+      await save(100);
+      const app = await build();
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+
+      await save(101);
+      const stuck = gate();
+      const closed = Promise.withResolvers();
+      hook(phase === 'after'
+        ? { after: async () => { closed.resolve(); await stuck.wait(); } }
+        : { before: stuck.wait, after: async () => closed.resolve() });
+      // `after` holds the result back once the handle has closed; `before` holds the open itself.
+      await giveUp(t, app, stuck);
+
+      await save(102);
+      assert.equal(await app.reload(), true);
+      const beat = await beatOnDisk(app);
+      await save(103);
+      const hourAgo = new Date(Date.now() - 3_600_000);
+      await utimes(statePath, hourAgo, hourAgo);
+
+      stuck.release();
+      await closed.promise;
+      await turn();
+      assert.equal(app.state.lastBlock, 102);
+      assert.ok(app.metrics.get('vault_indexer_snapshot_age_seconds') < 3599);
+      assert.equal(await beatOnDisk(app), beat);
+      assert.equal(failures(app), 1);
+    });
+  });
+}
+
+test('a given-up read that fails later closes its handle and raises nothing', bounded, async (t) => {
+  await withSnapshot(async ({ save, build, hook }) => {
+    await save(100);
+    const app = await build();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    const stuck = gate();
+    const closed = Promise.withResolvers();
+    hook({ during: stuck.wait, after: async () => closed.resolve() });
+    await giveUp(t, app, stuck);
+
+    stuck.fail(new Error('late failure'));
+    await closed.promise;
+    await turn();
+    assert.equal(failures(app), 1);
+    assert.equal(app.state.lastBlock, 100);
+  });
+});
+
+test('a slow read that finishes inside the limit is served', bounded, async (t) => {
+  await withSnapshot(async ({ save, build, hook }) => {
+    await save(100);
+    const app = await build();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    await save(101);
+    const slow = gate();
+    hook({ during: slow.wait });
+    const reload = app.reload();
+    await arrive(slow, reload);
+    t.mock.timers.tick(LIMIT_MS - 1);
+    slow.release();
+    assert.equal(await reload, true);
+    assert.equal(app.state.lastBlock, 101);
+    assert.equal(failures(app), 0);
+  });
+});
+
+test('at most two given-up reads stay outstanding, and reading resumes when one settles', bounded, async (t) => {
+  await withSnapshot(async ({ save, build, hook }) => {
+    await save(100);
+    const app = await build();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    const first = gate();
+    const closed = Promise.withResolvers();
+    hook({ before: first.wait, after: async () => closed.resolve() });
+    await giveUp(t, app, first);
+    const second = gate();
+    hook({ before: second.wait });
+    await giveUp(t, app, second);
+
+    let opened = 0;
+    hook({ before: async () => { opened += 1; } });
+    await save(101);
+    assert.equal(await app.reload(), false);
+    assert.equal(opened, 0, 'a third read must not start');
+    assert.equal(failures(app), 3);
+
+    first.release();
+    await closed.promise;
+    await turn();
+    assert.equal(await app.reload(), true);
+    assert.equal(opened, 1);
+    assert.equal(app.state.lastBlock, 101);
+  });
+});
+
+test('a stuck heartbeat write is given up and counted, and the next tick beats again', bounded, async (t) => {
+  await withSnapshot(async ({ save, build }) => {
+    await save(100);
+    const app = await build();
+    assert.equal(await app.reload(), true);
+    const beat = await beatOnDisk(app);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    const stuck = gate();
+    const { writeFile } = fsPromises;
+    const restore = () => { fsPromises.writeFile = writeFile; syncBuiltinESMExports(); };
+    fsPromises.writeFile = async (p, ...rest) => {
+      if (p !== `${app.heartbeat.path}.tmp`) return writeFile(p, ...rest);
+      restore();
+      await stuck.wait();
+      throw new Error('late write failure');
+    };
+    syncBuiltinESMExports();
+    try {
+      await giveUp(t, app, stuck);
+      assert.equal(failures(app), 1);
+      assert.equal(await beatOnDisk(app), beat);
+
+      await save(101);
+      assert.equal(await app.reload(), true);
+      assert.notEqual(await beatOnDisk(app), beat);
+      stuck.release();
+      await turn();
+    } finally {
+      restore();
+    }
+  });
+});
+
+test('the limit timer does not keep the process alive', bounded, async (t) => {
+  await withSnapshot(async ({ save, build }) => {
+    await save(100);
+    const real = globalThis.setTimeout;
+    const limits = [];
+    t.mock.method(globalThis, 'setTimeout', (fn, ms, ...rest) => {
+      const timer = real(fn, ms, ...rest);
+      if (ms === LIMIT_MS) limits.push(timer);
+      return timer;
+    });
+    const app = await build();
+    assert.equal(await app.reload(), true);
+    assert.equal(limits.length, 2, 'one for the boot read, one for the reload');
+    // Checked after they are cleared; `hasRef` still reports whether `unref` was called.
+    assert.deepEqual(limits.map((timer) => timer.hasRef()), [false, false]);
+  });
+});
+
+test('a boot read that never finishes fails the start instead of serving an empty state', bounded, async (t) => {
+  await withSnapshot(async ({ save, build, hook }) => {
+    await save(100);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const stuck = gate();
+    hook({ before: stuck.wait });
+    const built = build();
+    await arrive(stuck, built);
+    t.mock.timers.tick(LIMIT_MS);
+    await assert.rejects(built, /not finished after 10000 ms/);
   });
 });
