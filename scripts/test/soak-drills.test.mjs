@@ -15,7 +15,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  readSeries, summarize, findGaps, summarizeFreezeSafety, summarizeSequencer,
+  readSeries, summarize, chainSpanSec, findGaps, summarizeFreezeSafety, summarizeSequencer,
   oracleCanaryRows, verdictOf, isAssetSubject, isBreachSample, freezeSafetyReport,
 } from '../soak/series-analysis.mjs';
 import {
@@ -658,8 +658,7 @@ test('a not-OK `sequencer` row does NOT count as the canary tracking a freeze', 
   // `rows.some(r => r.status !== 'ok')` it satisfied the assertion by itself, whether or not any
   // asset row ever left OK. That is a drill certifying nothing while exiting 0. The canary now
   // reports that case as not-applicable `ok`, so this exact fixture is a state file written by an
-  // older build; the guard is kept because the exclusion must hold on STATUS-blind grounds — the
-  // `flavor` row below is `skipped` today and would otherwise walk straight back through.
+  // older build; the guard is kept because the exclusion must hold on STATUS-blind grounds.
   const byAsset = summarize([liveSample('t1', 1, { asset: { priceReverts: true, frozenCauseKey: 'heartbeat-exceeded' } })]);
   const rows = oracleCanaryRows({
     transitions: {
@@ -2418,4 +2417,71 @@ test('lib.mjs cast() redacts the RPC URL key from the message it throws when cas
   assert.equal(out.threw, true, 'the cast call must fail for this probe to mean anything');
   assert.ok(out.message.includes('base-sepolia.g.alchemy.com'), `host should survive: ${out.message}`);
   assert.ok(!out.message.includes(KEY), `thrown message leaks the RPC key: ${out.message}`);
+});
+
+// ───────────────────────── drill 4: evidence that is not there ─────────────────────────
+
+test('a blind (skipped) canary asset row does not count as tracking a freeze', () => {
+  // The canary writes `skipped` for a per-asset DETECTOR BROKEN result, the same status the
+  // `flavor` row carries. It saw nothing, so it cannot certify that the canary saw the freeze.
+  const byAsset = summarize([liveSample('t1', 1, { asset: { priceReverts: true } })]);
+  const rows = oracleCanaryRows({
+    transitions: { [`oracle-freshness|0xvault|${WETH}`]: { status: 'skipped', since: 1 } },
+  });
+  const r = verdictOf(byAsset, rows);
+  assert.equal(r.canaryAssetRows, 1);
+  assert.equal(r.canaryTracked, false);
+});
+
+test('findGaps reports the hole left by samples that could not read chain time', () => {
+  // oracle-sampler writes `{t, error}` with no `chainNow` when the block read fails.
+  const failed = (t) => ({ t, error: 'chain time unreadable: timeout' });
+  const samples = [
+    sample('a', 1000), sample('b', 1120), sample('c', 1240),
+    failed('x'), failed('y'),
+    sample('d', 8440), sample('e', 8560),
+  ];
+  const { gaps, medianSec } = findGaps(samples, 3);
+  assert.equal(medianSec, 120);
+  assert.deepEqual(gaps, [{ afterSample: 'c', beforeSample: 'd', gapSec: 7200, medianSec: 120 }]);
+});
+
+test('drill 4 says no asset row is in alert, not that none left ok', () => {
+  // A `skipped` row did leave ok. Text pin: the drill runs at import, so it cannot be imported.
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.doesNotMatch(drill4, /left ok/);
+  assert.match(drill4, /keyed by a BASKET ASSET is in alert/);
+});
+
+test('chain span ignores error lines at either end of the series', () => {
+  const failed = { t: 'x', error: 'chain time unreadable: timeout' };
+  assert.equal(chainSpanSec([failed, sample('a', 1000), sample('b', 1120), failed]), 120);
+  assert.equal(chainSpanSec([failed]), null);
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.match(drill4, /const windowSec = chainSpanSec\(samples\);/);
+});
+
+test('findGaps reports failed samples at either edge of the series', () => {
+  const at = (sec) => new Date(Date.UTC(2026, 0, 1) + sec * 1000).toISOString();
+  const good = (sec) => sample(at(sec), 1000 + sec);
+  const failed = (sec) => ({ t: at(sec), error: 'chain time unreadable: timeout' });
+  const goods = [0, 120, 240, 360].map(good);
+  const tail = [480, 600, 720, 840].map(failed);
+  assert.deepEqual(findGaps([...goods, ...tail], 3).gaps, [
+    { afterSample: at(360), beforeSample: at(840), gapSec: 480, medianSec: 120 },
+  ]);
+  const head = [-480, -360, -240, -120].map(failed);
+  assert.deepEqual(findGaps([...head, ...goods], 3).gaps, [
+    { afterSample: at(-480), beforeSample: at(0), gapSec: 480, medianSec: 120 },
+  ]);
+  // Under the threshold is not a gap, the same as in the middle of the series.
+  assert.deepEqual(findGaps([...goods, failed(480)], 3).gaps, []);
+  // One timed sample gives no median, so the failed run is still reported.
+  assert.equal(findGaps([good(0), ...tail], 3).gaps[0].gapSec, 840);
 });

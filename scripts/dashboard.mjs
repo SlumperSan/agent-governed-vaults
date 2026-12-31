@@ -687,7 +687,9 @@ function render(d){
   S.push(sec('Tree', [
     row('branch', esc(d.tree.branch)),
     row('head', esc(d.tree.head)+' <span class="muted">'+esc((d.tree.subject||'').slice(0,52))+'</span>'),
-    row('working copy', d.tree.dirty.length
+    row('working copy', !d.tree.dirtyKnown
+      ? '<span class="warn">unknown: git status failed</span>'
+      : d.tree.dirty.length
       ? '<span class="warn">'+d.tree.dirty.length+' uncommitted</span>'
       : '<span class="go">clean</span>'),
   ].join('') + (d.tree.dirty.length
@@ -725,8 +727,10 @@ function render(d){
   // --- sprints
   const byTeam={};
   for(const s of d.sprints){ (byTeam[s.team] ||= []).push(s); }
-  S.push(sec('Sprints in flight — '+d.sprints.length+' branch(es) not yet in main',
-    d.sprints.length
+  S.push(sec('Sprints in flight — '+(d.sprintsRead ? d.sprints.length+' branch(es) not yet in main' : 'unknown'),
+    !d.sprintsRead
+      ? '<div class="note warn">unknown: git branch failed</div>'
+      : d.sprints.length
       ? '<div class="scroll"><table><thead><tr><th>Team</th><th>Branch</th><th>State</th><th>PR</th><th>Last commit</th></tr></thead><tbody>'
         + d.sprints.map(s=>'<tr><td>'+esc(s.team)+'</td><td class="mono">'+esc(s.branch)
             +'</td><td><span class="pill '+(s.state==='conflict'?'nogo':s.state==='review'?'warn':'idle')+'">'
@@ -1134,7 +1138,8 @@ function render(d){
   const g = d.gate;
   document.getElementById('repo').innerHTML =
     '<span class="mono">'+esc(d.tree.branch)+'</span>'
-    + (d.tree.dirty.length? ' <span class="warn">'+d.tree.dirty.length+' uncommitted</span>' : ' <span class="go">clean</span>')
+    + (!d.tree.dirtyKnown? ' <span class="warn">working copy unknown</span>'
+      : d.tree.dirty.length? ' <span class="warn">'+d.tree.dirty.length+' uncommitted</span>' : ' <span class="go">clean</span>')
     + (g? ' · gate <span class="'+(g.passed?'go':'nogo')+'">'+(g.passed?'passed':'failed')+'</span>'
           + (g.caveats.length? ' <span class="warn" title="'+esc(g.caveats.join('; '))+'">(caveats)</span>' : '')
         : ' · <span class="warn">gate never run</span>');

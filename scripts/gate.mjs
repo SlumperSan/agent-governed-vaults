@@ -536,7 +536,8 @@ function writeGateState(results, totalMs) {
     at: new Date().toISOString(),
     commit: (head.stdout || '').trim() || null,
     // A gate run against a dirty tree does not certify the commit; the board must not imply it did.
-    treeDirty: Boolean((dirty.stdout || '').trim()),
+    // Null when the read failed: that is not a clean tree.
+    treeDirty: dirty.status === 0 ? Boolean((dirty.stdout || '').trim()) : null,
     totalMs,
     mode: { quick: QUICK, runAll: RUN_ALL, only: ONLY ? [...ONLY] : null },
     passed: verdictFor(results) === 'pass',

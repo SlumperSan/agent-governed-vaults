@@ -165,7 +165,14 @@ export const ARC_MAINNET_USDC_USD_FEED = '0x84ea90ac252dc437031461836db516421914
 export function resolveCanaryConfig(env) {
   if (!env.RPC_URL) throw new Error('canary: missing required env: RPC_URL');
 
-  const num = (k, d) => (env[k] != null && env[k] !== '' ? Number(env[k]) : d);
+  // A typo must stop the process: NaN compares false against everything, so for some settings it
+  // silently disarms the bound it was meant to set (a stale depeg feed would read as in band).
+  const num = (k, d) => {
+    if (env[k] == null || env[k] === '') return d;
+    const n = String(env[k]).trim() ? Number(env[k]) : NaN; // Number() reads blank text as 0
+    if (!Number.isFinite(n)) throw new Error(`canary: ${k} is not a number: ${env[k]}`);
+    return n;
+  };
   const vaults = list(env.VAULTS).map(lc);
   for (const v of vaults) {
     if (!ADDRESS_RE.test(v)) throw new Error(`canary: VAULTS contains a non-address entry: ${v}`);

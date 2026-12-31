@@ -27,7 +27,7 @@
  */
 
 import { ERC20_TRANSFER_EVENT, EXIT_SETTLED_EVENT, OPERATOR_REGISTRY_VIEWS } from '../abis.mjs';
-import { ok, alert, skipped, shortAddr } from '../signal.mjs';
+import { ok, alert, detectorBroken, shortAddr } from '../signal.mjs';
 
 export const SIGNAL = 'fee-routing';
 
@@ -56,12 +56,23 @@ const lc = (a) => (typeof a === 'string' ? a.toLowerCase() : a);
 export async function checkFeeRouting({ reader, vault, usdc, operatorRegistry, extraOperators = [], fromBlock, toBlock }) {
   const prohibited = new Set(extraOperators.map(lc).filter(Boolean));
 
+  // Set when the registry names an operator whose address could not be read: an alert still
+  // stands, but nothing may be reported clean.
+  let unresolved = null;
+  const clean = (fields) => (unresolved
+    ? detectorBroken({
+      signal: SIGNAL, vault,
+      message: `FEE ROUTING DETECTOR BLIND on vault ${shortAddr(vault)}: operatorAddressOf(${unresolved.opId}) is unreadable on the registry (${unresolved.error}), so transfers to this vault's operator were not checked`,
+      detail: { vault, operatorRegistry, kind: unresolved.kind },
+    })
+    : ok(fields));
+
   if (operatorRegistry) {
     const idRes = await reader.tryRead(operatorRegistry, OPERATOR_REGISTRY_VIEWS, 'operatorOf', [vault]);
     if (!idRes.ok) {
-      return [skipped({
+      return [detectorBroken({
         signal: SIGNAL, vault,
-        message: `fee routing skipped on vault ${shortAddr(vault)}: operatorOf() is unreadable on the registry: ${idRes.error}`,
+        message: `FEE ROUTING DETECTOR BLIND on vault ${shortAddr(vault)}: operatorOf() is unreadable on the registry (${idRes.error}), so fee routing was not checked`,
         detail: { vault, operatorRegistry, kind: idRes.kind ?? null },
       })];
     }
@@ -69,12 +80,13 @@ export async function checkFeeRouting({ reader, vault, usdc, operatorRegistry, e
     if (opId !== 0n) {
       const addrRes = await reader.tryRead(operatorRegistry, OPERATOR_REGISTRY_VIEWS, 'operatorAddressOf', [opId]);
       if (addrRes.ok && addrRes.value) prohibited.add(lc(addrRes.value));
+      else unresolved = { opId: String(opId), error: addrRes.error ?? 'no address returned', kind: addrRes.kind ?? null };
     }
   }
 
   if (prohibited.size === 0) {
     // An unattested vault (operatorId 0) has no operator to leak to. PX-3 quarantine, not a fee risk.
-    return [ok({
+    return [clean({
       signal: SIGNAL, vault,
       message: `fee routing on vault ${shortAddr(vault)}: no registered operator address to check against (unattested vault)`,
       measured: '0 prohibited destinations', threshold: '0 direct operator transfers', detail: { vault, fromBlock, toBlock },
@@ -88,7 +100,7 @@ export async function checkFeeRouting({ reader, vault, usdc, operatorRegistry, e
 
   const window = { vault, usdc, fromBlock, toBlock, operatorAddresses: [...prohibited] };
   if (toOperator.length === 0) {
-    return [ok({
+    return [clean({
       signal: SIGNAL, vault,
       message: `fee routing on vault ${shortAddr(vault)}: ${outflows.length} USDC outflow(s) in blocks ${fromBlock}-${toBlock}, none to an operator address`,
       measured: '0 direct operator transfers', threshold: '0 direct operator transfers', detail: window,
@@ -107,7 +119,7 @@ export async function checkFeeRouting({ reader, vault, usdc, operatorRegistry, e
   const excused = toOperator.length - leaks.length;
 
   if (leaks.length === 0) {
-    return [ok({
+    return [clean({
       signal: SIGNAL, vault,
       message: `fee routing on vault ${shortAddr(vault)}: ${excused} USDC transfer(s) to the operator address, all matched to an ExitSettled/PendingCancelled in the same block (operator-as-member, EE-9)`,
       measured: '0 direct operator transfers', threshold: '0 direct operator transfers',
