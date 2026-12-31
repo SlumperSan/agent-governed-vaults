@@ -191,6 +191,8 @@ export function clock(seconds) {
  * rather than coercing — a deposit amount is not a place to guess what someone meant.
  * Excess decimals are an ERROR, not a truncation: silently dropping them would deposit a
  * different amount than the one the user read back.
+ * Any comma or underscore is refused, thousands separators included: "1,500" is one and a half
+ * to someone who types decimal commas. Nothing that prints commas may feed this.
  * @param {string} input
  * @param {number} decimals
  * @param {{unit?:string}} [opts] the unit being parsed — this function is called with 18 for SHARE
@@ -198,7 +200,7 @@ export function clock(seconds) {
  * @returns {{ok:true, value:bigint}|{ok:false, error:string}}
  */
 export function parseUnits(input, decimals = USDC_DECIMALS, { unit = 'USDC' } = {}) {
-  const s = String(input ?? '').trim().replace(/,/g, '').replace(/_/g, '');
+  const s = String(input ?? '').trim();
   if (s === '') return { ok: false, error: 'Enter an amount.' };
   if (!/^\d*(\.\d*)?$/.test(s)) return { ok: false, error: 'Digits and one decimal point only.' };
   const [w = '', f = ''] = s.split('.');

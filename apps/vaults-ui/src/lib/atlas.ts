@@ -12,7 +12,7 @@
  * `BasketLeg` values are constructed, and it builds them from `assembleVault`/`assembleLeg`/
  * `assembleProposal` below, never from `apps/web/src/fixtures.mjs`.
  */
-export { usdcExact, usdcShort, usdcCompact, wadExact, shortAddress, parseUnits, formatUnits, bpsPct, duration, USDC_SCALAR } from '@atlas/format';
+export { usdcExact, usdcShort, usdcCompact, wadExact, shortAddress, formatUnits, parseUnits, bpsPct, duration, USDC_SCALAR } from '@atlas/format';
 export type { ParseUnitsResult } from '@atlas/format';
 // What an exit actually pays out (apps/web/src/exit-preview.mjs, P-O12) — mirrors
 // VaultCore._settleExit/_exitFeeBps term for term. MemberActions.tsx calls this rather than

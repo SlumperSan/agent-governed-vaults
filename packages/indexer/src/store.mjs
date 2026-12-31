@@ -6,7 +6,7 @@
  * and replay only newer logs.
  */
 
-import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
+import { open, readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { emptyState, newVault } from './projections.mjs';
 import { createRotatingWriter, listBackups } from '../../oplog/src/durable.mjs';
@@ -198,15 +198,32 @@ export function createSnapshotWriter({ path, backups = 0, backupIntervalMs = 0, 
   };
 }
 
-/** Load a snapshot, or return a fresh empty state if the file is absent. */
-export async function loadSnapshot(path) {
+/**
+ * Read a snapshot and its modified time through one open handle, so both describe the same version
+ * of the file. Null when the file is absent.
+ */
+export async function readSnapshot(path) {
+  let file;
   try {
-    const raw = await readFile(path, 'utf8');
-    return deserializeState(JSON.parse(raw));
+    file = await open(path, 'r');
   } catch (err) {
-    if (err && err.code === 'ENOENT') return emptyState();
+    if (err && err.code === 'ENOENT') return null;
     throw err;
   }
+  let raw, mtimeMs;
+  try {
+    ({ mtimeMs } = await file.stat());
+    raw = await file.readFile('utf8');
+  } finally {
+    await file.close();
+  }
+  // Parsed after the close, so the handle is not held while a large file is decoded.
+  return { state: deserializeState(JSON.parse(raw)), mtimeMs };
+}
+
+/** Load a snapshot, or return a fresh empty state if the file is absent. */
+export async function loadSnapshot(path) {
+  return (await readSnapshot(path))?.state ?? emptyState();
 }
 
 /** The resume cursor an indexer should poll *after*. */

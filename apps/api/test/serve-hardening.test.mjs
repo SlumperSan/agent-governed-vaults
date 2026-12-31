@@ -1,15 +1,19 @@
 // @ts-check
 /**
- * Boot-time numeric env parsing, and what a reload does when the snapshot file goes missing.
+ * Boot-time numeric env parsing, and what a reload does when the snapshot file goes missing, is
+ * replaced mid-read, or is read slowly.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mkdtemp, rm } from 'node:fs/promises';
+import fsPromises, { mkdtemp, rename, rm, utimes } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
 import { resolveApiConfig, buildApiServer } from '../src/serve.mjs';
 import { emptyState } from '../../../packages/indexer/src/projections.mjs';
 import { saveSnapshot } from '../../../packages/indexer/src/store.mjs';
+import { readHeartbeatFile } from '../../../packages/oplog/src/heartbeat.mjs';
 
 const BASE_ENV = { PRICE_ASSET: '0x' + 'c'.repeat(40), PRICE_PAYTO: '0x' + '9'.repeat(40) };
 const MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -121,4 +125,120 @@ test('a reload with no snapshot yet is not a failure (the indexer has not writte
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+/**
+ * Run `before` and `after` around the next read of `path`, through `readFile` or through an opened
+ * handle (`after` then runs when the handle closes). Every later read is untouched.
+ */
+function aroundNextRead(path, { before = async () => {}, after = async () => {} }) {
+  const { open, readFile } = fsPromises;
+  const restore = () => {
+    Object.assign(fsPromises, { open, readFile });
+    syncBuiltinESMExports();
+  };
+  fsPromises.readFile = async (p, ...rest) => {
+    if (p !== path) return readFile(p, ...rest);
+    restore();
+    await before();
+    try { return await readFile(p, ...rest); } finally { await after(); }
+  };
+  fsPromises.open = async (p, flags, ...rest) => {
+    if (p !== path || flags !== 'r') return open(p, flags, ...rest);
+    restore();
+    await before();
+    let handle;
+    try { handle = await open(p, flags, ...rest); } catch (err) { await after(); throw err; }
+    const close = handle.close.bind(handle);
+    handle.close = async () => { await close(); await after(); };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  return restore;
+}
+
+async function withSnapshot(fn) {
+  const dir = await mkdtemp(join(tmpdir(), 'api-snapshot-read-'));
+  const statePath = join(dir, 'state.json');
+  const save = async (lastBlock) => {
+    const state = emptyState();
+    state.lastBlock = lastBlock;
+    await saveSnapshot(statePath, state);
+  };
+  const build = () => buildApiServer(resolveApiConfig({ ...BASE_ENV, STATE_PATH: statePath, HEARTBEAT_DIR: dir }), { log: {} });
+  let restore = () => {};
+  const hook = (hooks) => { restore = aroundNextRead(statePath, hooks); };
+  try {
+    await fn({ statePath, save, build, hook });
+  } finally {
+    restore();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test('a snapshot missing only for the instant of the read neither empties the API nor beats its heartbeat', async () => {
+  await withSnapshot(async ({ statePath, save, build, hook }) => {
+    await save(100);
+    const app = await build();
+    assert.equal(await app.reload(), true);
+    const beat = await readHeartbeatFile(app.heartbeat.path);
+    await delay(20);
+
+    hook({ before: () => rename(statePath, `${statePath}.away`), after: () => rename(`${statePath}.away`, statePath) });
+    assert.equal(await app.reload(), false);
+    assert.equal(app.state.lastBlock, 100);
+    assert.equal(app.metrics.get('vault_api_snapshot_reload_failures_total'), 1);
+    assert.equal((await readHeartbeatFile(app.heartbeat.path)).ts, beat.ts);
+
+    assert.equal(await app.reload(), true, 'the next read finds the file again');
+  });
+});
+
+test('a snapshot removed right after the boot read is still remembered as seen', async () => {
+  await withSnapshot(async ({ statePath, save, build, hook }) => {
+    await save(100);
+    hook({ after: () => rm(statePath) });
+    const app = await build();
+    assert.equal(await app.reload(), false);
+    assert.equal(app.state.lastBlock, 100);
+  });
+});
+
+test('the reported snapshot age belongs to the version being served, not to a newer file', async () => {
+  await withSnapshot(async ({ statePath, save, build, hook }) => {
+    await save(100);
+    const app = await build();
+    await save(101);
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    await utimes(statePath, hourAgo, hourAgo);
+
+    hook({ after: () => save(102) });
+    assert.equal(await app.reload(), true);
+    assert.equal(app.state.lastBlock, 101);
+    assert.ok(app.metrics.get('vault_indexer_snapshot_age_seconds') >= 3599, 'age of block 101, not of block 102');
+  });
+});
+
+test('a slow reload cannot put an older snapshot back over a newer one', async () => {
+  await withSnapshot(async ({ save, build, hook }) => {
+    await save(100);
+    const app = await build();
+    await save(101);
+    const held = Promise.withResolvers();
+    const reached = Promise.withResolvers();
+    hook({ after: () => { reached.resolve(); return held.promise; } });
+
+    const slow = app.reload();
+    await reached.promise;
+    await save(102);
+    let servedByNext = 0;
+    const next = app.reload().then(() => { servedByNext = app.state.lastBlock; });
+    await Promise.race([next, delay(250)]);
+    held.resolve();
+    await Promise.all([slow, next]);
+
+    assert.ok(app.state.lastBlock >= servedByNext, `served ${servedByNext}, then went back to ${app.state.lastBlock}`);
+    assert.equal(await app.reload(), true);
+    assert.equal(app.state.lastBlock, 102);
+  });
 });

@@ -74,13 +74,13 @@
  */
 
 import { fileURLToPath } from 'node:url';
-import { stat } from 'node:fs/promises';
 import { createApi, DEFAULT_LIMITS } from './server.mjs';
 import { createHttpFacilitator, createStandardHttpFacilitator, createStubFacilitator } from './facilitator.mjs';
 import { createSvmFacilitator, keypairFromEnv, Connection } from './facilitator-svm.mjs';
 import { createRateLimiter } from './ratelimit.mjs';
 import { createMetrics } from './metrics.mjs';
-import { loadSnapshot } from '../../../packages/indexer/src/store.mjs';
+import { readSnapshot } from '../../../packages/indexer/src/store.mjs';
+import { emptyState } from '../../../packages/indexer/src/projections.mjs';
 import { loggerFromEnv } from '../../../packages/oplog/src/logger.mjs';
 import { createHeartbeat, defaultHeartbeatDir } from '../../../packages/oplog/src/heartbeat.mjs';
 import { createShutdown } from '../../../packages/oplog/src/shutdown.mjs';
@@ -299,7 +299,8 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
   // The chain's x402 capability, read from contracts/config once at boot. Injectable so a test can
   // supply one without a config directory; absent CHAIN_ID resolves to enabled, as it always was.
   const cap = x402 ?? x402Capability(cfg.network ?? cfg.chainId);
-  const state = await loadSnapshot(cfg.statePath);
+  const booted = await readSnapshot(cfg.statePath);
+  const state = booted?.state ?? emptyState();
   const fac = facilitator ?? facilitatorFromConfig(cfg);
   // THE CHALLENGE CANNOT NAME THE FEE PAYER UNTIL THE FACILITATOR EXISTS, and the client cannot
   // build a transaction without it -- the facilitator refuses one that names anybody else. This is
@@ -312,7 +313,7 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
     : null;
 
   const startedAt = now();
-  let snapshotMtimeMs = await mtimeOrNull(cfg.statePath);
+  let snapshotMtimeMs = booted?.mtimeMs ?? null;
   metrics.gauge('vault_api_uptime_seconds', () => Math.round((now() - startedAt) / 1000));
   metrics.gauge('vault_indexer_snapshot_age_seconds', () => (snapshotMtimeMs == null ? -1 : Math.round((now() - snapshotMtimeMs) / 1000)));
 
@@ -328,15 +329,16 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
     rateLimit, metrics, limits: cfg.limits, trustProxy: cfg.trustProxy, x402: cap, log,
   });
 
-  async function reload() {
+  async function reloadOnce() {
     try {
-      const fresh = await loadSnapshot(cfg.statePath);
-      const mtimeMs = await mtimeOrNull(cfg.statePath);
-      // loadSnapshot answers a missing file with an empty state, which is right only on first boot.
-      if (mtimeMs == null && snapshotMtimeMs != null) throw new Error('snapshot file is missing');
-      // Replace the Map/scalar fields on the SAME object the API closes over.
-      Object.assign(state, fresh);
-      snapshotMtimeMs = mtimeMs;
+      const fresh = await readSnapshot(cfg.statePath);
+      // A missing file means an empty state only until a snapshot has been seen.
+      if (!fresh && snapshotMtimeMs != null) throw new Error('snapshot file is missing');
+      if (fresh) {
+        // Replace the Map/scalar fields on the SAME object the API closes over.
+        Object.assign(state, fresh.state);
+        snapshotMtimeMs = fresh.mtimeMs;
+      }
       await heartbeat.beat({ lastBlock: state.lastBlock, vaults: state.vaults.size });
       return true;
     } catch (err) {
@@ -346,15 +348,15 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
     }
   }
 
-  return { api, state, reload, metrics, rateLimit, heartbeat, x402: cap, log };
-}
-
-async function mtimeOrNull(path) {
-  try {
-    return (await stat(path)).mtimeMs;
-  } catch {
-    return null;
+  // The interval timer does not wait for the last reload. One at a time, so a slow read of an older
+  // snapshot cannot land after a newer one; a call made during a reload shares its result.
+  let reloading = null;
+  function reload() {
+    reloading ??= reloadOnce().finally(() => { reloading = null; });
+    return reloading;
   }
+
+  return { api, state, reload, metrics, rateLimit, heartbeat, x402: cap, log };
 }
 
 // ── entrypoint ──
