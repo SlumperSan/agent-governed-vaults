@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   readSeries, summarize, chainSpanSec, findGaps, summarizeFreezeSafety, summarizeSequencer,
-  oracleCanaryRows, verdictOf, isAssetSubject, isBreachSample, freezeSafetyReport,
+  oracleCanaryRows, verdictOf, isAssetSubject, isBreachSample, freezeSafetyReport, orderFaults,
 } from '../soak/series-analysis.mjs';
 import {
   sequencerState, attributeAsset, classifyCallError, SEL_STALE_ORACLE, SEL_NO_PENDING,
@@ -728,6 +728,32 @@ test('a series with no readable asset observation is INSUFFICIENT_EVIDENCE, neve
   // caught printing per-vault rows as "sample(s)" and overstating the evidence threefold.
   assert.equal(r.unreadableObservations, 1);
   assert.equal(verdictOf({}, []).verdict, 'INSUFFICIENT_EVIDENCE', 'an empty reduction certifies nothing either');
+});
+
+test('one asset with no readable observation is INSUFFICIENT_EVIDENCE when nothing else breached', () => {
+  const s = summarize([liveSample('t1', 1)]);
+  s.LINK = { ...s.WETH, symbol: 'LINK', readableSamples: 0, unreadableSamples: 1 };
+  const r = verdictOf(s, []);
+  assert.equal(r.verdict, 'INSUFFICIENT_EVIDENCE');
+  assert.deepEqual(r.unread, ['LINK']);
+  assert.equal(r.unreadableObservations, 1);
+});
+
+test('a breach on a read asset is still reported when another asset was never read', () => {
+  const s = summarize([liveSample('t1', 1, { asset: { priceReverts: true } })]);
+  s.LINK = { ...s.WETH, symbol: 'LINK', readableSamples: 0, unreadableSamples: 1, breachSamples: 0 };
+  assert.equal(verdictOf(s, []).verdict, 'STALENESS_EVENT_OBSERVED');
+});
+
+test('drill 4 names the assets it could not read', () => {
+  // Text pin: the drill runs at import, so it cannot be imported.
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.match(drill4, /const unreadNames = result\.unread\.join\(', '\) \|\| 'any asset';/);
+  assert.match(drill4, /contains no readable observation for \$\{unreadNames\}`\);/);
+  assert.match(drill4, /drill 4 collected no readable observation for \$\{unreadNames\} across the window/);
 });
 
 test('unreadableObservations sums ACROSS assets — two assets contribute two per sample', () => {
@@ -2485,3 +2511,194 @@ test('findGaps reports failed samples at either edge of the series', () => {
   // One timed sample gives no median, so the failed run is still reported.
   assert.equal(findGaps([good(0), ...tail], 3).gaps[0].gapSec, 840);
 });
+
+test('findGaps reports no gap of zero seconds on a fully reversed series', () => {
+  // Chain time running backwards makes the median, and so the edge limit, negative.
+  const at = (sec) => new Date(Date.UTC(2026, 0, 1) + sec * 1000).toISOString();
+  const reversed = [0, 120, 240, 360].map((sec) => sample(at(sec), 1000 - sec));
+  assert.deepEqual(findGaps(reversed, 3), { gaps: [], medianSec: -120 });
+});
+
+test('findGaps counts a gap only past the limit, at the edges and in the middle', () => {
+  const at = (sec) => new Date(Date.UTC(2026, 0, 1) + sec * 1000).toISOString();
+  const good = (sec) => sample(at(sec), 1000 + sec);
+  const failed = (sec) => ({ t: at(sec), error: 'chain time unreadable: timeout' });
+  const goods = [0, 120, 240].map(good);
+  const sizes = (samples) => findGaps(samples, 3).gaps.map((g) => g.gapSec);
+  // Median 120 and multiplier 3 put the limit at 360.
+  assert.deepEqual(sizes([...goods, failed(600)]), []);
+  assert.deepEqual(sizes([...goods, failed(601)]), [361]);
+  assert.deepEqual(sizes([failed(-360), ...goods]), []);
+  assert.deepEqual(sizes([failed(-361), ...goods]), [361]);
+  assert.deepEqual(sizes([...goods, good(600)]), []);
+  assert.deepEqual(sizes([...goods, good(601)]), [361]);
+});
+
+// ───────────────────────── drill 4: series order ─────────────────────────
+
+const stamp = (sec) => new Date(Date.UTC(2026, 0, 1) + sec * 1000).toISOString();
+const chain = (...secs) => secs.map((sec, i) => sample(stamp(i * 60), sec));
+const positions = (samples) => orderFaults(samples).map((f) => [f.from.position, f.to.position]);
+
+test('orderFaults names every pair of a reversed series and does not sort it', () => {
+  const samples = chain(240, 180, 120);
+  assert.deepEqual(positions(samples), [[1, 2], [2, 3]]);
+  assert.deepEqual(orderFaults(samples)[0], {
+    from: { position: 1, t: stamp(0), chainNow: 240 },
+    to: { position: 2, t: stamp(60), chainNow: 180 },
+  });
+  assert.deepEqual(samples.map((s) => s.chainNow), [240, 180, 120]);
+});
+
+test('orderFaults reports one step back', () => {
+  assert.deepEqual(positions(chain(60, 180, 120, 240)), [[2, 3]]);
+});
+
+test('orderFaults reports an equal chain time with a changed reading', () => {
+  const samples = chain(60, 120, 120, 180);
+  samples[2].assets[0].priceReverts = true;
+  assert.deepEqual(positions(samples), [[2, 3]]);
+});
+
+test('orderFaults accepts an exact repeated line, next to the first copy or later', () => {
+  const [a, b, c] = chain(60, 120, 180);
+  assert.deepEqual(orderFaults([a, b, structuredClone(b), c]), []);
+  assert.deepEqual(orderFaults([a, b, c, structuredClone(b)]), []);
+});
+
+test('orderFaults ignores error lines and keeps the positions of the whole series', () => {
+  const failed = { t: stamp(1), error: 'chain time unreadable: timeout' };
+  const [a, b] = chain(60, 120);
+  assert.deepEqual(orderFaults([failed, a, failed, b, failed]), []);
+  const [c, d] = chain(120, 60);
+  assert.deepEqual(positions([c, failed, d]), [[1, 3]]);
+});
+
+test('the committed series rises at every timed sample', () => {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'evidence', 'soak-freeze-safety-series.jsonl');
+  const { samples } = readSeries(file);
+  assert.ok(samples.length > 1);
+  assert.deepEqual(orderFaults(samples), []);
+});
+
+test('drill 4 fails on a series out of order and names both samples', () => {
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.match(drill4, /const disorder = orderFaults\(samples\);/);
+  assert.match(drill4, /const at = \(s\) => `sample \$\{s\.position\} \(t \$\{s\.t\}, chain time \$\{s\.chainNow\}\)`;/);
+  assert.match(drill4, /const pairs = disorder\.map\(\(f\) => `\$\{at\(f\.from\)\} then \$\{at\(f\.to\)\}`\);/);
+  assert.match(drill4, /assert\(disorder\.length === 0,\s+`chain time does not rise between \$\{disorder\.length\} pair\(s\) of samples, first \$\{pairs\[0\]\}/);
+});
+
+// ───────────────────────── drill 4: the right asset ─────────────────────────
+
+const twoAssets = (frozenWeth, frozenLink) => summarize([{
+  t: 't1', chainNow: 1,
+  assets: [
+    { symbol: 'WETH', asset: WETH, priceReverts: frozenWeth },
+    { symbol: 'LINK', asset: LINK, priceReverts: frozenLink },
+  ],
+}]);
+const alertOn = (subject) => ({ subject, status: 'alert' });
+
+test('an alert row for another asset does not track a breach', () => {
+  const r = verdictOf(twoAssets(true, false), [alertOn(LINK)]);
+  assert.equal(r.canaryTracked, false);
+  assert.deepEqual(r.untracked, ['WETH']);
+});
+
+test('two breached assets with one alert are not tracked', () => {
+  const r = verdictOf(twoAssets(true, true), [alertOn(WETH)]);
+  assert.equal(r.canaryTracked, false);
+  assert.deepEqual(r.untracked, ['LINK']);
+  assert.equal(verdictOf(twoAssets(true, true), [alertOn(WETH), alertOn(LINK)]).canaryTracked, true);
+});
+
+test('the alert row address is matched ignoring case', () => {
+  assert.equal(verdictOf(twoAssets(false, true), [alertOn(LINK.toLowerCase())]).canaryTracked, true);
+});
+
+test('breached assets with no row are not tracked, with or without an address', () => {
+  assert.deepEqual(verdictOf(twoAssets(true, true), []).untracked, ['WETH', 'LINK']);
+  const noAddress = summarize([sample('t1', 1, { asset: { priceReverts: true } })]);
+  assert.equal(verdictOf(noAddress, []).canaryTracked, false);
+});
+
+test('an asset address first seen on a later sample is still required', () => {
+  const s = summarize([
+    { t: 't1', chainNow: 1, assets: [{ symbol: 'WETH', priceReverts: true }] },
+    { t: 't2', chainNow: 2, assets: [{ symbol: 'WETH', asset: WETH, unreadable: true }] },
+  ]);
+  assert.equal(verdictOf(s, [alertOn(LINK)]).canaryTracked, false);
+});
+
+test('drill 4 names the assets the canary did not track', () => {
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.match(drill4, /const untrackedNames = result\.untracked\?\.join\(', '\);/);
+  assert.match(drill4, /a staleness breach was observed on-chain but for \$\{untrackedNames\} no canary/);
+  assert.doesNotMatch(drill4, /at least one ASSET row/);
+});
+
+// ───────────────────────── drill 4: a healthy starting point ─────────────────────────
+
+/** One sample. `rows` are `[symbol, state]`, where state is 'ok', 'frozen' or 'unread'. */
+const reading = (t, rows, oracle = '0xOracle') => ({
+  t, chainNow: t, oracle,
+  assets: rows.map(([symbol, state]) => ({
+    symbol, asset: symbol === 'WETH' ? WETH : LINK,
+    unreadable: state === 'unread', priceReverts: state === 'unread' ? null : state === 'frozen',
+  })),
+});
+const unanchoredIn = (samples) => verdictOf(summarize(samples), [alertOn(WETH), alertOn(LINK)]).unanchored;
+
+test('an asset whose first readable sample is breached has no healthy starting point', () => {
+  assert.deepEqual(unanchoredIn([reading(1, [['WETH', 'frozen']]), reading(2, [['WETH', 'ok']])]), ['WETH']);
+});
+
+test('an unreadable sample before the breach is not a healthy starting point', () => {
+  assert.deepEqual(unanchoredIn([reading(1, [['WETH', 'unread']]), reading(2, [['WETH', 'frozen']])]), ['WETH']);
+});
+
+test('a healthy sample of a different asset is not a starting point', () => {
+  const samples = [
+    reading(1, [['WETH', 'unread'], ['LINK', 'ok']]),
+    reading(2, [['WETH', 'frozen'], ['LINK', 'ok']]),
+  ];
+  assert.deepEqual(unanchoredIn(samples), ['WETH']);
+});
+
+test('a healthy sample from a different oracle is not a starting point', () => {
+  const samples = [reading(1, [['WETH', 'ok']], '0xOld'), reading(2, [['WETH', 'frozen']], '0xNew')];
+  assert.deepEqual(unanchoredIn(samples), ['WETH']);
+});
+
+test('a breach after a healthy sample of the same asset has a starting point', () => {
+  const samples = [
+    reading(1, [['WETH', 'ok']]),
+    reading(2, [['WETH', 'unread']], '0xORACLE'),
+    reading(3, [['WETH', 'frozen']], '0xORACLE'),
+  ];
+  assert.deepEqual(unanchoredIn(samples), []);
+});
+
+test('the committed series has no asset that starts breached', () => {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'evidence', 'soak-freeze-safety-series.jsonl');
+  const assets = Object.values(summarize(readSeries(file).samples));
+  assert.ok(assets.length > 0);
+  assert.deepEqual(assets.filter((a) => a.startsBreached), []);
+});
+
+test('drill 4 fails and names the assets that started breached', () => {
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.match(drill4, /const unanchoredNames = result\.unanchored\.join\(', '\);/);
+  assert.match(drill4, /assert\(result\.unanchored\.length === 0,\s+`no healthy starting point for \$\{unanchoredNames\}/);
+});
+
