@@ -117,6 +117,41 @@ test('parseArgs rejects a typo rather than checking the wrong thing', () => {
   assert.throws(() => parseArgs(['--max-age-ms=soon'], {}), /must be a number/);
 });
 
+test('parseArgs treats a blank HEARTBEAT_MAX_AGE_MS as unset, not as a 0 ms budget', () => {
+  for (const v of ['', ' ', '   ', '\t']) {
+    assert.equal(parseArgs([], { HEARTBEAT_MAX_AGE_MS: v }).maxAgeMs, null, JSON.stringify(v));
+  }
+});
+
+test('parseArgs refuses --max-age-ms with no number after it', () => {
+  for (const a of ['--max-age-ms=', '--max-age-ms=   ', '--max-age-ms=\t']) {
+    assert.throws(() => parseArgs([a], {}), /must be a number/, JSON.stringify(a));
+    // A blank flag is still a mistake when the environment holds a usable value.
+    assert.throws(() => parseArgs([a], { HEARTBEAT_MAX_AGE_MS: '5000' }), /must be a number/, JSON.stringify(a));
+  }
+});
+
+test('parseArgs refuses a negative max age and still accepts zero', () => {
+  assert.throws(() => parseArgs(['--max-age-ms=-1'], {}), /zero or more/);
+  assert.throws(() => parseArgs([], { HEARTBEAT_MAX_AGE_MS: '-1' }), /zero or more/);
+  assert.equal(parseArgs(['--max-age-ms=0'], {}).maxAgeMs, 0);
+  assert.equal(parseArgs([], { HEARTBEAT_MAX_AGE_MS: '0' }).maxAgeMs, 0);
+});
+
+test('parseArgs treats a blank OPS_CHECK_SERVICES as unset, not as an empty list', () => {
+  for (const v of ['', ' ', '   ', '\t']) {
+    assert.deepEqual(parseArgs([], { OPS_CHECK_SERVICES: v }).services, DEFAULT_SERVICES, JSON.stringify(v));
+  }
+});
+
+test('parseArgs refuses an OPS_CHECK_SERVICES that names no service', () => {
+  for (const v of [',', ',,', ' , , ']) {
+    assert.throws(() => parseArgs([], { OPS_CHECK_SERVICES: v }), /names no service/, JSON.stringify(v));
+  }
+  // Positional names replace the variable, so it is not read at all.
+  assert.deepEqual(parseArgs(['api'], { OPS_CHECK_SERVICES: ',' }).services, ['api']);
+});
+
 test('end to end on a real directory: a live beat passes, a hand-written stale one fails', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'opscheck-'));
   try {
