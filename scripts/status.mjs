@@ -58,11 +58,13 @@ else say(`\n${C.b}${C.c}AGENT-GOVERNED VAULTS${C.x} ${C.d}command center · ${st
 if (MD) {
   say(`## Tree\n`);
   say(`\`${d.tree.branch}\` @ \`${d.tree.head}\` — ${d.tree.subject}`);
-  say(d.tree.dirty.length ? `\nDirty (${d.tree.dirty.length}): ${d.tree.dirty.map((f) => `\`${f}\``).join(', ')}` : `\nClean.`);
+  say(!d.tree.dirtyKnown ? '\nWorking copy unknown: `git status` failed.' : d.tree.dirty.length ? `\nDirty (${d.tree.dirty.length}): ${d.tree.dirty.map((f) => `\`${f}\``).join(', ')}` : `\nClean.`);
   say('');
 } else {
   say(`${C.b}TREE${C.x}      ${d.tree.branch} @ ${d.tree.head}  ${C.d}${(d.tree.subject || '').slice(0, 56)}${C.x}`);
-  if (d.tree.dirty.length) {
+  if (!d.tree.dirtyKnown) {
+    say(`          ${C.y}working copy unknown: git status failed${C.x}`);
+  } else if (d.tree.dirty.length) {
     say(`          ${C.y}${d.tree.dirty.length} uncommitted${C.x}: ${d.tree.dirty.slice(0, 6).join(', ')}${d.tree.dirty.length > 6 ? ` +${d.tree.dirty.length - 6}` : ''}`);
     say(`          ${C.d}shared worktree — commit named paths only, never \`git add -A\`${C.x}`);
   } else {
@@ -113,7 +115,9 @@ if (d.launch.rows.length) {
 
 // ---------------------------------------------------------------- sprints
 
-if (d.sprints.length) {
+if (!d.sprintsRead) {
+  say(MD ? '## Sprints in flight\n\nUnknown: `git branch` failed.\n' : `\n${C.b}SPRINTS${C.x}   ${C.y}unknown: git branch failed${C.x}`);
+} else if (d.sprints.length) {
   if (MD) {
     say(`## Sprints in flight\n`);
     say('| Team | Branch | State | PR | Last commit |');
@@ -178,9 +182,11 @@ const ciColour = (label) => {
   return C.r;
 };
 
-if (d.github.up) {
-  const p = d.github.prs.length ? d.github.prs.map((x) => `#${x.number}`).join(' ') : 'none';
-  const i = d.github.issues.length ? d.github.issues.map((x) => `#${x.number}`).join(' ') : 'none';
+if (d.github.prsRead || d.github.issuesRead) {
+  const list = (read, rows) => (!read ? 'unknown (gh read failed)' : rows.length ? rows.map((x) => `#${x.number}`).join(' ') : 'none');
+  const count = (read, rows) => (read ? rows.length : 'unknown');
+  const p = list(d.github.prsRead, d.github.prs);
+  const i = list(d.github.issuesRead, d.github.issues);
   const ph = d.perHead;
   if (MD) {
     say(`## GitHub\n\n- Open PRs: ${p}\n- Open issues: ${i}\n`);
@@ -203,8 +209,8 @@ if (d.github.up) {
       say(`### Per-head verification\n\nunavailable — ${ph.reason}\n`);
     }
   } else {
-    say(`\n${C.b}GITHUB${C.x}    ${d.github.prs.length} open PR(s): ${C.d}${p}${C.x}`);
-    say(`          ${d.github.issues.length} open issue(s): ${C.d}${i}${C.x}`);
+    say(`\n${C.b}GITHUB${C.x}    ${count(d.github.prsRead, d.github.prs)} open PR(s): ${C.d}${p}${C.x}`);
+    say(`          ${count(d.github.issuesRead, d.github.issues)} open issue(s): ${C.d}${i}${C.x}`);
     if (ph?.up && ph.rows.length) {
       say(`\n${C.b}PER-HEAD${C.x}  ${C.d}CI = the workflow RUN's conclusion · preflight = the POSTED COMMIT STATUS · they disagree by design${C.x}`);
       say(`          ${C.d}none = no evidence for this head (not a pass, not a fail) · behind vs local ${ph.baseRef}${ph.baseSha ? ` @ ${ph.baseSha}` : ''}${C.x}`);
@@ -233,8 +239,9 @@ if (d.github.up) {
       say(`\n${C.b}PER-HEAD${C.x}  ${C.d}unavailable — ${ph.reason}${C.x}`);
     }
   }
-} else if (!NO_GH && !MD) {
-  say(`\n${C.b}GITHUB${C.x}    ${C.d}unavailable (gh not installed / not authenticated / offline)${C.x}`);
+} else if (!NO_GH) {
+  const why = 'unavailable (gh not installed / not authenticated / offline)';
+  say(MD ? `## GitHub\n\n${why}\n` : `\n${C.b}GITHUB${C.x}    ${C.d}${why}${C.x}`);
 }
 
 // ---------------------------------------------------------------- right now
