@@ -10,6 +10,7 @@ import { join, dirname } from 'node:path';
 import fsPromises, { rm, mkdtemp, readdir, mkdir, open } from 'node:fs/promises';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { setImmediate } from 'node:timers/promises';
 import { createHeartbeat, heartbeatPath, readHeartbeatFile, writeHeartbeatFile, defaultHeartbeatDir } from '../src/heartbeat.mjs';
 
 const tmp = () => mkdtemp(join(tmpdir(), 'hb-'));
@@ -479,6 +480,36 @@ test('an older write still lands after a newer rename failed', bounded, async ()
     } finally {
       stuck.undo();
       slow.undo();
+    }
+  });
+});
+
+test('a superseded write has removed its temp file before beat() returns', bounded, async () => {
+  await withHeartbeat(async ({ beatAt, onDisk, files }) => {
+    const stuck = stallNextWrite('between its temp write and the rename');
+    const cleanup = gate();
+    let undoRm;
+    try {
+      let returned = false;
+      const older = beatAt(100).finally(() => { returned = true; });
+      await stuck.reached;
+      assert.equal(await beatAt(200), true);
+      undoRm = patch('rm', (rm) => async (path, ...rest) => {
+        if (String(path).endsWith('.tmp')) await cleanup.wait();
+        return rm(path, ...rest);
+      });
+      stuck.release();
+      await Promise.race([cleanup.reached, older.then(() => assert.fail('beat() returned with no removal asked for'))]);
+      await setImmediate(); // lets a beat() that did not wait for the removal return
+      assert.equal(returned, false, 'beat() is still waiting for the removal');
+      cleanup.release();
+      assert.equal(await older, false);
+      assert.equal(await onDisk(), 200);
+      assert.deepEqual(await files(), ONLY_THE_HEARTBEAT);
+    } finally {
+      cleanup.release();
+      undoRm?.();
+      stuck.undo();
     }
   });
 });
