@@ -139,7 +139,7 @@ export function resolveApiConfig(env) {
   // names it.
   if (facilitator === 'svm')
     for (const k of SVM_REQUIRED)
-      if (!env[k]) throw new Error(`api: FACILITATOR=svm requires ${k}${SVM_REQUIRED_WHY[k] ?? ''}`);
+      if (!env[k]?.trim()) throw new Error(`api: FACILITATOR=svm requires ${k}${SVM_REQUIRED_WHY[k] ?? ''}`);
 
   // THE BOOT REFUSAL THAT STOOD HERE IS GONE, BECAUSE THE PATH IT DESCRIBED IS FINISHED. It said
   // the mode would boot and refuse every payment, and it was right: PRICE_ASSET could not name a
@@ -147,7 +147,7 @@ export function resolveApiConfig(env) {
   // does not have. Both are fixed -- above, and in x402.mjs -- and the path is proven end to end on
   // devnet with a real signature.
   //
-  const num = (k, d) => (env[k] != null && env[k] !== '' ? Number(env[k]) : d);
+  const num = (k, d) => (env[k]?.trim() ? Number(env[k]) : d);
   // A typo here does not fail by itself: `RELOAD_MS=5s` becomes a 1 ms timer, and a NaN byte cap or
   // NaN table size compares false every time, which switches the bound off.
   const int = (k, d, min, max = Number.MAX_SAFE_INTEGER) => {
@@ -172,9 +172,9 @@ export function resolveApiConfig(env) {
   // pure by contract (see the header) and resolving reads the config directory off disk.
   // buildApiServer does the lookup. An unparseable CHAIN_ID is a typo worth failing on, not a
   // silent fall back to "no chain" — that would quietly leave a payment gate in the wrong state.
-  if (env.CHAIN_ID != null && env.CHAIN_ID !== '' && !Number.isInteger(Number(env.CHAIN_ID)))
+  const chainId = num('CHAIN_ID', null);
+  if (chainId != null && !Number.isInteger(chainId))
     throw new Error(`api: CHAIN_ID must be an integer chain id, got '${env.CHAIN_ID}'`);
-  const chainId = env.CHAIN_ID != null && env.CHAIN_ID !== '' ? Number(env.CHAIN_ID) : null;
 
   // NETWORK is the same question asked of a chain that has no chain id to ask it with. Both set is
   // refused rather than resolved by precedence: whichever way a precedence rule fell, half the

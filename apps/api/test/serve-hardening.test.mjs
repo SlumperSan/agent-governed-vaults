@@ -50,6 +50,37 @@ test('FACILITATOR_MAX_TIMEOUT_SECONDS and SVM_DECIMALS are checked in the mode t
   assert.equal(resolveApiConfig(SVM_ENV).price.svm?.decimals, 6);
 });
 
+test('a blank value for a required SVM setting is refused, not booted as undefined', () => {
+  for (const name of ['SVM_RPC_URL', 'SVM_KEYPAIR', 'SVM_DESTINATION_TOKEN_ACCOUNT', 'SVM_DECIMALS'])
+    assert.throws(() => resolveApiConfig({ ...SVM_ENV, [name]: '  ' }), new RegExp(`requires ${name}`), name);
+});
+
+test('a blank RATE_LIMIT_PER_SEC, RATE_LIMIT_BURST or CHAIN_ID counts as unset', () => {
+  const cfg = resolveApiConfig({ ...BASE_ENV, RATE_LIMIT_PER_SEC: ' ', RATE_LIMIT_BURST: ' ', CHAIN_ID: ' ' });
+  assert.equal(cfg.rateLimit.enabled, true);
+  assert.equal(cfg.rateLimit.refillPerSec, 5);
+  assert.equal(cfg.rateLimit.capacity, 60);
+  assert.equal(cfg.chainId, null);
+});
+
+test('FACILITATOR_MAX_TIMEOUT_SECONDS has a minimum of 1', () => {
+  const standard = { ...BASE_ENV, FACILITATOR: 'standard', FACILITATOR_URL: 'http://localhost:1', FACILITATOR_NETWORK: 'eip155:8453' };
+  assert.throws(() => resolveApiConfig({ ...standard, FACILITATOR_MAX_TIMEOUT_SECONDS: '0' }), /FACILITATOR_MAX_TIMEOUT_SECONDS must be an integer/);
+  assert.equal(resolveApiConfig({ ...standard, FACILITATOR_MAX_TIMEOUT_SECONDS: '1' }).standard?.maxTimeoutSeconds, 1);
+});
+
+test('SVM_DECIMALS runs from 0 to 255', () => {
+  for (const value of ['-1', '256'])
+    assert.throws(() => resolveApiConfig({ ...SVM_ENV, SVM_DECIMALS: value }), /SVM_DECIMALS must be an integer/, value);
+  for (const value of ['0', '255'])
+    assert.equal(resolveApiConfig({ ...SVM_ENV, SVM_DECIMALS: value }).price.svm?.decimals, Number(value));
+});
+
+test('a value past the largest safe integer is refused', () => {
+  assert.throws(() => resolveApiConfig({ ...BASE_ENV, MAX_BODY_BYTES: '9007199254740992' }), /MAX_BODY_BYTES must be an integer/);
+  assert.equal(resolveApiConfig({ ...BASE_ENV, MAX_BODY_BYTES: '9007199254740991' }).limits.maxBodyBytes, Number.MAX_SAFE_INTEGER);
+});
+
 test('PRICE_AMOUNT must be a whole number of base units', () => {
   for (const value of ['0.01', '-1', '1e4', '$10000'])
     assert.throws(() => resolveApiConfig({ ...BASE_ENV, PRICE_AMOUNT: value }), /PRICE_AMOUNT must be a whole number/, value);
