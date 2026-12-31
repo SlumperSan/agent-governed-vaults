@@ -197,6 +197,14 @@ export function buildRebalanceOrder({
 
   const chosenSlipBps = derivation.chosenSlipBps;
 
+  if (floorBufferBps < 0n) {
+    return {
+      ok: false,
+      derivation,
+      reason: `--floor-buffer-bps ${floorBufferBps} is negative. It can put minAmountOut below the `
+        + 'oracle floor, where VaultCore.executeRebalance reverts MinOutTooLow().',
+    };
+  }
   if (floorBufferBps >= chosenSlipBps) {
     return {
       ok: false,
@@ -215,6 +223,20 @@ export function buildRebalanceOrder({
   const requiredValueWad = (valueInWad * (BPS - chosenSlipBps) + BPS - 1n) / BPS;
   const bareFloor = (requiredValueWad * unitOut + priceOutWad - 1n) / priceOutWad;
   const minAmountOut = (bareFloor * (BPS + floorBufferBps) + BPS - 1n) / BPS;
+
+  // A zero amountIn or a zero unitOut (assetUnit of an asset outside the basket) lands here.
+  // VaultCore.executeRebalance would not fill such an order: an output asset outside the basket
+  // reverts BadSwapToken() first, a zero minimum on a positive amountIn reverts MinOutTooLow(), and
+  // with a zero amountIn the call gets as far as the adapter, which reverts BadOrder().
+  if (minAmountOut <= 0n) {
+    return {
+      ok: false,
+      derivation,
+      minAmountOut,
+      reason: `minAmountOut computes to ${minAmountOut} from amountIn ${amountIn} and unitOut ${unitOut}. `
+        + 'VaultCore.executeRebalance would revert on such an order.',
+    };
+  }
 
   // Affordability, using the FEE-ADJUSTED expected fill (unlike the gap measurement above, which
   // deliberately uses the pre-fee grossOut) -- this checks what the swap would actually deliver
