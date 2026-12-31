@@ -34,7 +34,8 @@
  * samples are all unreadable yields `INSUFFICIENT_EVIDENCE` and fails the drill, because "nothing
  * broke" and "nothing was measured" are opposite claims. So does a series in which one asset was
  * never read and no other asset breached. A series whose chain time does not rise from one timed
- * sample to the next fails too.
+ * sample to the next fails too, and so does a breach of an asset whose first readable sample was
+ * already breached.
  *
  * ## The property that actually matters: freeze safety
  *
@@ -151,6 +152,9 @@ if (result.verdict === 'INSUFFICIENT_EVIDENCE') {
   const untrackedNames = result.untracked?.join(', ');
   assert(result.canaryTracked,
     `a staleness breach was observed on-chain but for ${untrackedNames} no canary oracle-freshness row of its own keyed by a BASKET ASSET is in alert (${result.canaryAssetRows} such row(s) exist) — the canary did NOT track the freeze. Per-vault meta rows (sequencer, flavor) are excluded on purpose: neither evidences anything about an asset.`);
+  const unanchoredNames = result.unanchored.join(', ');
+  assert(result.unanchored.length === 0,
+    `no healthy starting point for ${unanchoredNames}: the first readable sample was already breached, so no alert can be placed after a healthy one — sample a window that opens healthy`);
   log('  canary tracked the event (no breached asset is left without an alert row)');
 } else {
   log('VERDICT: NO STALENESS EVENT IN THE WINDOW — documenting worst-case age instead (per #21)');

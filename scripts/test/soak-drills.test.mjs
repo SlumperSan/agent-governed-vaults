@@ -2644,3 +2644,61 @@ test('drill 4 names the assets the canary did not track', () => {
   assert.doesNotMatch(drill4, /at least one ASSET row/);
 });
 
+// ───────────────────────── drill 4: a healthy starting point ─────────────────────────
+
+/** One sample. `rows` are `[symbol, state]`, where state is 'ok', 'frozen' or 'unread'. */
+const reading = (t, rows, oracle = '0xOracle') => ({
+  t, chainNow: t, oracle,
+  assets: rows.map(([symbol, state]) => ({
+    symbol, asset: symbol === 'WETH' ? WETH : LINK,
+    unreadable: state === 'unread', priceReverts: state === 'unread' ? null : state === 'frozen',
+  })),
+});
+const unanchoredIn = (samples) => verdictOf(summarize(samples), [alertOn(WETH), alertOn(LINK)]).unanchored;
+
+test('an asset whose first readable sample is breached has no healthy starting point', () => {
+  assert.deepEqual(unanchoredIn([reading(1, [['WETH', 'frozen']]), reading(2, [['WETH', 'ok']])]), ['WETH']);
+});
+
+test('an unreadable sample before the breach is not a healthy starting point', () => {
+  assert.deepEqual(unanchoredIn([reading(1, [['WETH', 'unread']]), reading(2, [['WETH', 'frozen']])]), ['WETH']);
+});
+
+test('a healthy sample of a different asset is not a starting point', () => {
+  const samples = [
+    reading(1, [['WETH', 'unread'], ['LINK', 'ok']]),
+    reading(2, [['WETH', 'frozen'], ['LINK', 'ok']]),
+  ];
+  assert.deepEqual(unanchoredIn(samples), ['WETH']);
+});
+
+test('a healthy sample from a different oracle is not a starting point', () => {
+  const samples = [reading(1, [['WETH', 'ok']], '0xOld'), reading(2, [['WETH', 'frozen']], '0xNew')];
+  assert.deepEqual(unanchoredIn(samples), ['WETH']);
+});
+
+test('a breach after a healthy sample of the same asset has a starting point', () => {
+  const samples = [
+    reading(1, [['WETH', 'ok']]),
+    reading(2, [['WETH', 'unread']], '0xORACLE'),
+    reading(3, [['WETH', 'frozen']], '0xORACLE'),
+  ];
+  assert.deepEqual(unanchoredIn(samples), []);
+});
+
+test('the committed series has no asset that starts breached', () => {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'evidence', 'soak-freeze-safety-series.jsonl');
+  const assets = Object.values(summarize(readSeries(file).samples));
+  assert.ok(assets.length > 0);
+  assert.deepEqual(assets.filter((a) => a.startsBreached), []);
+});
+
+test('drill 4 fails and names the assets that started breached', () => {
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.match(drill4, /const unanchoredNames = result\.unanchored\.join\(', '\);/);
+  assert.match(drill4, /assert\(result\.unanchored\.length === 0,\s+`no healthy starting point for \$\{unanchoredNames\}/);
+});
+

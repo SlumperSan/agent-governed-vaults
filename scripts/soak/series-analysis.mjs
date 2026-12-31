@@ -66,6 +66,8 @@ const maxOf = (cur, v) => (typeof v !== 'number' || Number.isNaN(v) ? cur : cur 
 export function summarize(samples) {
   /** @type {Record<string, any>} */
   const byAsset = {};
+  // Which (asset, oracle) pairs have had their first readable sample.
+  const started = new Set();
   for (const s of samples) {
     for (const a of s.assets ?? []) {
       const acc = (byAsset[a.symbol] ??= {
@@ -87,6 +89,7 @@ export function summarize(samples) {
         priceRevertSamples: 0,
         breachSamples: 0,
         attributionGapSamples: 0,
+        startsBreached: false,
         causes: /** @type {Record<string, number>} */ ({}),
         worstAt: null,
       });
@@ -94,6 +97,11 @@ export function summarize(samples) {
       if (a.asset) acc.asset = a.asset;
       if (a.unreadable) { acc.unreadableSamples++; continue; }
       acc.readableSamples++;
+      const key = `${a.asset ?? a.symbol}|${s.oracle ?? ''}`.toLowerCase();
+      if (!started.has(key)) {
+        started.add(key);
+        if (isBreachSample(a)) acc.startsBreached = true;
+      }
 
       if (typeof a.ageSec === 'number') {
         acc.ageSamples++;
@@ -465,5 +473,11 @@ export function verdictOf(byAsset, canaryRows) {
     .filter((a) => (a.asset ? !alerted.has(a.asset.toLowerCase()) : alerted.size === 0))
     .map((a) => a.symbol);
   const canaryTracked = untracked.length === 0;
-  return { verdict: 'STALENESS_EVENT_OBSERVED', breached, worst: null, canaryTracked, untracked, canaryAssetRows: assetRows.length };
+  // An asset already breached at its first readable sample was never seen healthy, so no alert can
+  // be placed as following a healthy period. Drill 4 does not pass on it.
+  const unanchored = breached.filter((a) => a.startsBreached).map((a) => a.symbol);
+  return {
+    verdict: 'STALENESS_EVENT_OBSERVED', breached, worst: null, canaryTracked, untracked, unanchored,
+    canaryAssetRows: assetRows.length,
+  };
 }
