@@ -139,7 +139,7 @@ export function resolveApiConfig(env) {
   // names it.
   if (facilitator === 'svm')
     for (const k of SVM_REQUIRED)
-      if (!env[k]) throw new Error(`api: FACILITATOR=svm requires ${k}${SVM_REQUIRED_WHY[k] ?? ''}`);
+      if (!env[k]?.trim()) throw new Error(`api: FACILITATOR=svm requires ${k}${SVM_REQUIRED_WHY[k] ?? ''}`);
 
   // THE BOOT REFUSAL THAT STOOD HERE IS GONE, BECAUSE THE PATH IT DESCRIBED IS FINISHED. It said
   // the mode would boot and refuse every payment, and it was right: PRICE_ASSET could not name a
@@ -147,7 +147,20 @@ export function resolveApiConfig(env) {
   // does not have. Both are fixed -- above, and in x402.mjs -- and the path is proven end to end on
   // devnet with a real signature.
   //
-  const num = (k, d) => (env[k] != null && env[k] !== '' ? Number(env[k]) : d);
+  const num = (k, d) => (env[k]?.trim() ? Number(env[k]) : d);
+  // A typo here does not fail by itself: `RELOAD_MS=5s` becomes a 1 ms timer, and a NaN byte cap or
+  // NaN table size compares false every time, which switches the bound off.
+  const int = (k, d, min, max = Number.MAX_SAFE_INTEGER) => {
+    if (!env[k]?.trim()) return d;
+    const n = Number(env[k]);
+    if (!Number.isInteger(n) || n < min || n > max)
+      throw new Error(`api: ${k} must be an integer from ${min} to ${max}, got '${env[k]}'`);
+    return n;
+  };
+  // BigInt() throws on '0.01' only when a payment is checked, and no payment is below '-1'.
+  const amount = env.PRICE_AMOUNT?.trim() || '10000';
+  if (!/^[0-9]+$/.test(amount))
+    throw new Error(`api: PRICE_AMOUNT must be a whole number of base units, got '${env.PRICE_AMOUNT}'`);
   const flag = (k) => env[k] === '1' || env[k] === 'true';
 
   const refillPerSec = num('RATE_LIMIT_PER_SEC', 5);
@@ -159,9 +172,9 @@ export function resolveApiConfig(env) {
   // pure by contract (see the header) and resolving reads the config directory off disk.
   // buildApiServer does the lookup. An unparseable CHAIN_ID is a typo worth failing on, not a
   // silent fall back to "no chain" — that would quietly leave a payment gate in the wrong state.
-  if (env.CHAIN_ID != null && env.CHAIN_ID !== '' && !Number.isInteger(Number(env.CHAIN_ID)))
+  const chainId = num('CHAIN_ID', null);
+  if (chainId != null && !Number.isInteger(chainId))
     throw new Error(`api: CHAIN_ID must be an integer chain id, got '${env.CHAIN_ID}'`);
-  const chainId = env.CHAIN_ID != null && env.CHAIN_ID !== '' ? Number(env.CHAIN_ID) : null;
 
   // NETWORK is the same question asked of a chain that has no chain id to ask it with. Both set is
   // refused rather than resolved by precedence: whichever way a precedence rule fell, half the
@@ -180,19 +193,20 @@ export function resolveApiConfig(env) {
     statePath,
     chainId,
     network,
-    port: num('PORT', 8402),
-    reloadMs: num('RELOAD_MS', 5000),
+    port: int('PORT', 8402, 0, 65535),
+    // Node runs a timer longer than 2^31-1 ms after 1 ms instead.
+    reloadMs: int('RELOAD_MS', 5000, 1, 2 ** 31 - 1),
     cors: flag('CORS'),
     price: {
       asset: env.PRICE_ASSET,
-      amount: env.PRICE_AMOUNT || '10000',
+      amount,
       payTo: env.PRICE_PAYTO,
       network: env.PRICE_NETWORK || 'base',
       // Present only in SVM mode, and `buildChallenge` keys off its PRESENCE rather than off a
       // scheme string, so an EVM challenge is byte-identical to what it has always been. `feePayer`
       // is null here because this function is pure by contract and the keypair lives in the
       // facilitator; `buildApiServer` fills it in once the facilitator exists.
-      ...(svmMode ? { svm: { feePayer: null, decimals: Number(env.SVM_DECIMALS) } } : {}),
+      ...(svmMode ? { svm: { feePayer: null, decimals: int('SVM_DECIMALS', undefined, 0, 255) } } : {}),
     },
     facilitatorKind: facilitator,
     facilitatorUrl: env.FACILITATOR_URL,
@@ -203,7 +217,7 @@ export function resolveApiConfig(env) {
           network: env.FACILITATOR_NETWORK,
           usdcName: env.FACILITATOR_USDC_NAME || 'USD Coin',
           usdcVersion: env.FACILITATOR_USDC_VERSION || '2',
-          maxTimeoutSeconds: num('FACILITATOR_MAX_TIMEOUT_SECONDS', 60),
+          maxTimeoutSeconds: int('FACILITATOR_MAX_TIMEOUT_SECONDS', 60, 1),
         }
       : null,
     // The keypair is carried on the config object and NEVER logged. `resolveApiConfig` is pure and
@@ -214,14 +228,14 @@ export function resolveApiConfig(env) {
       : null,
     // RATE_LIMIT_PER_SEC=0 turns the limiter off entirely — for a private deployment where the
     // only client is your own front end and an accidental 429 is worse than an unbounded scrape.
-    rateLimit: { enabled: refillPerSec > 0, capacity, refillPerSec, maxKeys: num('RATE_LIMIT_MAX_IPS', 10_000) },
+    rateLimit: { enabled: refillPerSec > 0, capacity, refillPerSec, maxKeys: int('RATE_LIMIT_MAX_IPS', 10_000, 1) },
     // Off by default and it must stay that way: x-forwarded-for is client-spoofable, so trusting
     // it without a proxy that overwrites it lets one attacker mint a fresh bucket per request.
     trustProxy: flag('TRUST_PROXY'),
     limits: {
-      maxUrlLength: num('MAX_URL_BYTES', DEFAULT_LIMITS.maxUrlLength),
-      maxBodyBytes: num('MAX_BODY_BYTES', DEFAULT_LIMITS.maxBodyBytes),
-      maxHeaderBytes: num('MAX_HEADER_BYTES', DEFAULT_LIMITS.maxHeaderBytes),
+      maxUrlLength: int('MAX_URL_BYTES', DEFAULT_LIMITS.maxUrlLength, 1),
+      maxBodyBytes: int('MAX_BODY_BYTES', DEFAULT_LIMITS.maxBodyBytes, 0),
+      maxHeaderBytes: int('MAX_HEADER_BYTES', DEFAULT_LIMITS.maxHeaderBytes, 1),
     },
     heartbeatDir: defaultHeartbeatDir({ ...env, STATE_PATH: statePath }),
   };
@@ -270,7 +284,8 @@ export function facilitatorFromConfig(cfg, { fetchImpl, connection } = {}) {
 /**
  * Build the API server from config. Loads the initial snapshot and exposes a `reload()` that
  * refreshes state IN PLACE (so createApi's closure stays valid) — fault-tolerant: a malformed or
- * version-mismatched snapshot is logged and the previous good state is kept serving.
+ * version-mismatched snapshot is logged and the previous good state is kept serving. So is a
+ * snapshot that goes missing after one was seen; before the first one, missing means empty.
  *
  * `reload()` also drives the two operational signals the API is uniquely placed to report: the
  * snapshot's age (the indexer-lag metric — see metrics.mjs on why age, not blocks-behind) and the
@@ -316,9 +331,12 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
   async function reload() {
     try {
       const fresh = await loadSnapshot(cfg.statePath);
+      const mtimeMs = await mtimeOrNull(cfg.statePath);
+      // loadSnapshot answers a missing file with an empty state, which is right only on first boot.
+      if (mtimeMs == null && snapshotMtimeMs != null) throw new Error('snapshot file is missing');
       // Replace the Map/scalar fields on the SAME object the API closes over.
       Object.assign(state, fresh);
-      snapshotMtimeMs = await mtimeOrNull(cfg.statePath);
+      snapshotMtimeMs = mtimeMs;
       await heartbeat.beat({ lastBlock: state.lastBlock, vaults: state.vaults.size });
       return true;
     } catch (err) {
