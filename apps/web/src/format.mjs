@@ -186,11 +186,15 @@ export function clock(seconds) {
   return `${p(Math.floor(s / 3600))}:${p(Math.floor((s % 3600) / 60))}:${p(s % 60)}`;
 }
 
+const GROUPED_THOUSANDS = /^[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/;
+
 /**
  * Parse user-typed decimal input into base units, exactly. Returns null on anything ambiguous
  * rather than coercing — a deposit amount is not a place to guess what someone meant.
  * Excess decimals are an ERROR, not a truncation: silently dropping them would deposit a
  * different amount than the one the user read back.
+ * A comma is read only as a thousands separator in its exact position ("1,500", "1,234,567.5").
+ * Any other comma is refused, never dropped: "1,5" must not read as 15.
  * @param {string} input
  * @param {number} decimals
  * @param {{unit?:string}} [opts] the unit being parsed — this function is called with 18 for SHARE
@@ -198,7 +202,9 @@ export function clock(seconds) {
  * @returns {{ok:true, value:bigint}|{ok:false, error:string}}
  */
 export function parseUnits(input, decimals = USDC_DECIMALS, { unit = 'USDC' } = {}) {
-  const s = String(input ?? '').trim().replace(/,/g, '').replace(/_/g, '');
+  const typed = String(input ?? '').trim().replace(/_/g, '');
+  if (typed.includes(',') && !GROUPED_THOUSANDS.test(typed)) return { ok: false, error: 'Digits and one decimal point only.' };
+  const s = typed.replace(/,/g, '');
   if (s === '') return { ok: false, error: 'Enter an amount.' };
   if (!/^\d*(\.\d*)?$/.test(s)) return { ok: false, error: 'Digits and one decimal point only.' };
   const [w = '', f = ''] = s.split('.');

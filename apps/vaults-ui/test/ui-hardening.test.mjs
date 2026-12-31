@@ -11,9 +11,8 @@ import { formatUnits, parseUnits } from '../../web/src/format.mjs';
 
 const src = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), 'utf8');
 
-test('amount input: a comma that is not a thousands separator is refused, never dropped', async () => {
-  const { groupedCommasOnly } = await import('../src/lib/amount-input.ts');
-  const parse = groupedCommasOnly(parseUnits);
+test('amount input: a comma that is not a thousands separator is refused, never dropped', () => {
+  const parse = parseUnits;
   for (const bad of ['1,5', '0,5', '0,500', '1.000,5', '12,34', '1,00', ',5', '1,0000']) {
     assert.equal(parse(bad, 6).ok, false, `'${bad}' was accepted`);
   }
@@ -24,8 +23,9 @@ test('amount input: a comma that is not a thousands separator is refused, never 
   }
 });
 
-test('amount input: the components get parseUnits through the guard', () => {
-  assert.match(src('lib/atlas.ts'), /export const parseUnits = groupedCommasOnly\(parseExactUnits\);/);
+test('amount input: the components get the shared parseUnits', () => {
+  assert.match(src('lib/atlas.ts'), /export \{[^}]*\bparseUnits\b[^}]*\} from '@atlas\/format';/);
+  assert.match(src('../vite.config.ts'), /'@atlas\/format':\s*atlas\('format'\)/);
 });
 
 test('escrowed balance: scaled by the asset decimals, not printed in base units', async () => {

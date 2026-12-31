@@ -141,3 +141,16 @@ test('parseUnits rejects excess decimals instead of silently truncating', () => 
 test('USDC_SCALAR matches the contract usdcScalar (WAD/USDC)', () => {
   assert.equal(USDC_SCALAR, 10n ** 12n);
 });
+
+test('parseUnits refuses a comma that is not a thousands separator, never drops it', () => {
+  const refused = { ok: false, error: 'Digits and one decimal point only.' };
+  for (const bad of ['1,5', '0,5', '0,500', '01,500', '1.000,5', '12,34', '1,00', '1,500,00', '1,', ',5', '1,0000', '1.5,000', '1, 500']) {
+    assert.deepEqual(parseUnits(bad), refused, `'${bad}' at 6 decimals`);
+    assert.deepEqual(parseUnits(bad, 18, { unit: 'Share' }), refused, `'${bad}' at 18 decimals`);
+  }
+  for (const [good, value] of /** @type {const} */ ([
+    ['1,500', 1_500_000_000n], ['1,000', 1_000_000_000n], ['1,234,567.5', 1_234_567_500_000n], ['1_000', 1_000_000_000n], [' 1.5 ', 1_500_000n],
+  ])) {
+    assert.deepEqual(parseUnits(good), { ok: true, value }, `'${good}'`);
+  }
+});
