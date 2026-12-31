@@ -102,9 +102,17 @@ obligation was in the guards, never in the comments, and the maintainers decide 
 - **A blanket negative about the operator.** Guard 6 of `claims-lede-truth` matches the *shape* of
   a universal negation of operator power (a negative, a scope-widening modifier, a power noun), and
   it matches inside a quotation that exists only to prohibit the form, so this bullet does not quote
-  it; `CLAUDE.md` is written the long way round for the same reason. The operator is the sole
-  recipient of the 10% performance fee (`FeeEngine.onFeeCollected` →
-  `claimableFees[operatorAddressOf(opId)]`), so any universal is falsifiable in one transaction.
+  it; `CLAUDE.md` is written the long way round for the same reason. On both FeeEngine versions below
+  the operator address of a factory vault is credited performance fee, so any universal is falsifiable
+  in one transaction. Who is credited depends on the version:
+  - **Arc v1, the deployed one** (source commit `c8f112be`): the operator address is the sole
+    recipient of the 10% performance fee (`FeeEngine.onFeeCollected` →
+    `claimableFees[registry.operatorAddressOf(opId)]`).
+  - **v2, `contracts/src/FeeEngine.sol` on `protocol/main`:** `FeeEngine._credit` credits the treasury
+    10% of each collected fee, rounded down, and the vault creator the remainder (90%). `VaultFactory`
+    attests the creator as the vault's operator, so on a factory vault the operator address receives
+    the creator share and the treasury receives the rest.
+
   Write the enumeration: *operatorship confers no authority to
   vote, execute, pause, reprice, or move member funds.*
 - **A universal about `allowSubVaults`.** It is a constructor immutable. `DeployTestnet.s.sol`
