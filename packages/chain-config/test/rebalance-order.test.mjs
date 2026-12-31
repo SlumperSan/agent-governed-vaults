@@ -83,7 +83,7 @@ test('a negative floor buffer is refused: it puts minAmountOut under the oracle 
   assert.equal(buildRebalanceOrder({ ...BASE, floorBufferBps: 0n }).ok, true, 'zero is the bare floor and stays allowed');
 });
 
-test('an order whose minAmountOut computes to 0 is refused: the adapter reverts BadOrder on it', () => {
+test('an order whose minAmountOut computes to 0 is refused: executeRebalance would revert on it', () => {
   for (const [name, input] of Object.entries({
     'zero amountIn': { ...BASE, amountIn: 0n, grossOut: 0n },
     'zero unitOut, an asset outside the basket': { ...BASE, unitOut: 0n },

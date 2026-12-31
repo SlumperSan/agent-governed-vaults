@@ -153,11 +153,6 @@ function castPure(...args) {
   return execFileSync('cast', args, { encoding: 'utf8', maxBuffer: 1 << 24 });
 }
 
-/** A `cast call` returning one value, with the trailing `[1.23e4]` annotation stripped. */
-function call(to, sig, ...args) {
-  return cast('call', to, sig, ...args).split('\n')[0].split(/\s+/)[0].trim();
-}
-
 /**
  * A bigint from a `cast` scalar. Empty input throws rather than becoming 0n: `BigInt('')` is 0n,
  * and a zero that came from a failed read is indistinguishable from a zero the chain returned —
@@ -185,7 +180,9 @@ export function parseCliArgs(argv) {
     const name = argv[i].startsWith('--') ? argv[i].slice(2) : '';
     const takesValue = VALUE_FLAGS.includes(name);
     if (!takesValue && !BOOLEAN_FLAGS.includes(name)) {
-      throw new Error(`unknown argument "${argv[i]}". Flags are written --name value; see the usage at the top of this file`);
+      // Only the flag name is echoed: what follows "=" or a stray value may carry an RPC key.
+      const what = argv[i].startsWith('--') ? `"${argv[i].split('=')[0]}"` : '(a value with no flag before it)';
+      throw new Error(`unknown argument ${what}. Flags are written --name value; see the usage at the top of this file`);
     }
     if (opts.has(name)) throw new Error(`--${name} was given more than once`);
     if (!takesValue) {
@@ -209,8 +206,15 @@ function fail(msg) {
   process.exit(1);
 }
 
-async function main() {
-  const opts = parseCliArgs(process.argv.slice(2));
+/**
+ * `read` is the chain reader. It is a parameter so that
+ * scripts/test/build-rebalance-order-args.test.mjs can run this with a stub and no `cast`.
+ */
+export async function main(argv = process.argv.slice(2), read = { cast, castPure }) {
+  const opts = parseCliArgs(argv);
+  const { cast, castPure } = read;
+  /** A `cast call` returning one value, with the trailing `[1.23e4]` annotation stripped. */
+  const call = (to, sig, ...args) => cast('call', to, sig, ...args).split('\n')[0].split(/\s+/)[0].trim();
   const arg = (name, fallback = null) => {
     const value = opts.get(name) ?? fallback;
     if (value === null) throw new Error(`missing required --${name}`);
@@ -651,7 +655,7 @@ async function main() {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   main().catch((e) => {
-    console.error(e.message);
+    console.error(redactUrls(e.message));
     process.exit(1);
   });
 }
