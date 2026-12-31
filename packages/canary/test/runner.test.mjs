@@ -949,3 +949,11 @@ test('an open proposal pages exactly once from governance-watch while every othe
   assert.equal(alerts[0].detail.governance, GOVERNANCE);
   assert.equal(baseCfg.governance, undefined);
 });
+
+test('config: a numeric setting that is not a number stops startup instead of disarming its bound', () => {
+  for (const key of ['USDC_USD_FEED_MAX_AGE_SEC', 'ORACLE_MIN_MARGIN', 'MAX_LOG_SPAN_BLOCKS']) {
+    for (const value of ['90_000', ' ', '\t']) {
+      assert.throws(() => resolveCanaryConfig({ RPC_URL: 'http://x', [key]: value }), new RegExp(`${key} is not a number`));
+    }
+  }
+});
