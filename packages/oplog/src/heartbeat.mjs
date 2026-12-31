@@ -13,9 +13,15 @@
  *
  * Written with the same write-temp-then-rename discipline as the snapshot: a reader must never
  * see a torn heartbeat and conclude a healthy service is broken.
+ *
+ * Writes to one path may overlap: a caller can give up on a slow one and start another. Each
+ * unfinished write has a temp file to itself, and a write that was started before one already in
+ * place is dropped. "Older" means started earlier, so a clock stepped back does not stop the beats.
+ * This holds within one process; two processes sharing a heartbeat path are not coordinated.
  */
 
-import { writeFile, readFile, rename, mkdir } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, rm } from 'node:fs/promises';
+import { renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /** Where a service's heartbeat lives. One directory for the whole stack (the shared volume). */
@@ -32,11 +38,38 @@ export function defaultHeartbeatDir(env = {}) {
   return env.HEARTBEAT_DIR || dirname(env.STATE_PATH || './data/indexer-state.json');
 }
 
+/** Per path: writes started, the newest of them now in place, and the temp files in use. */
+const writers = new Map();
+
+/**
+ * @returns {Promise<boolean>} false if a write started after this one is already in place, so
+ *   nothing was written.
+ */
 export async function writeHeartbeatFile(path, rec) {
-  await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
-  await writeFile(tmp, JSON.stringify(rec), 'utf8');
-  await rename(tmp, path);
+  let w = writers.get(path);
+  if (!w) writers.set(path, (w = { started: 0, landed: 0, busy: new Set() }));
+  const order = ++w.started;
+  // The lowest free name: a lone writer always uses `<path>.tmp`, so what a crash leaves is reused.
+  let slot = 0;
+  while (w.busy.has(slot)) slot += 1;
+  w.busy.add(slot);
+  const tmp = slot === 0 ? `${path}.tmp` : `${path}.${slot}.tmp`;
+  let renamed = false;
+  try {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(tmp, JSON.stringify(rec), 'utf8');
+    if (order < w.landed) return false;
+    // Synchronous on purpose: no other write in this process can run between the check above and
+    // the rename, and an asynchronous rename could still run after a newer one. The cost is that a
+    // rename which hangs holds up the whole process.
+    renameSync(tmp, path);
+    renamed = true;
+    w.landed = order;
+    return true;
+  } finally {
+    if (!renamed) await rm(tmp, { force: true }).catch(() => {});
+    w.busy.delete(slot);
+  }
 }
 
 /** Read one heartbeat. Absent file → null (a service that has never started, not an error). */
@@ -62,7 +95,7 @@ export async function readHeartbeatFile(path) {
  * @param {number} [p.minIntervalMs]   floor between writes (a cold-start catch-up loop can tick fast)
  * @param {() => number} [p.now]
  * @param {number} [p.pid]
- * @param {(path:string, rec:object)=>Promise<void>} [p.write]
+ * @param {(path:string, rec:object)=>Promise<void|boolean>} [p.write]  false: superseded, not written
  * @param {(err:any)=>void} [p.onError]
  */
 export function createHeartbeat({
@@ -81,7 +114,9 @@ export function createHeartbeat({
       const ts = now();
       if (!force && ts - lastAt < minIntervalMs) return false;
       try {
-        await write(path, { service, ts, iso: new Date(ts).toISOString(), pid, staleAfterMs, detail });
+        const written = await write(path, { service, ts, iso: new Date(ts).toISOString(), pid, staleAfterMs, detail });
+        // Superseded is not a failure: a newer record is on disk, so `onError` stays quiet.
+        if (written === false) return false;
         lastAt = ts;
         return true;
       } catch (err) {
