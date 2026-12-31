@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import fsPromises, { rm, mkdtemp, readdir, mkdir, open } from 'node:fs/promises';
+import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { createHeartbeat, heartbeatPath, readHeartbeatFile, writeHeartbeatFile, defaultHeartbeatDir } from '../src/heartbeat.mjs';
 
@@ -215,24 +216,141 @@ for (const where of Object.keys(STALLS)) {
   });
 }
 
-test('a rename that is slow to run cannot land an older record over a newer one', bounded, async () => {
-  await withHeartbeat(async ({ beatAt, onDisk }) => {
-    const stuck = gate();
-    let taken = false;
-    // Holds back the first asynchronous rename, if the writer makes one.
-    const undo = patch('rename', (rename) => async (...args) => {
-      if (!taken) { taken = true; await stuck.wait(); }
-      return rename(...args);
-    });
+/**
+ * Hold the first rename, whether it is made through `node:fs/promises` or the callback `node:fs`,
+ * until released or failed. `second` is true once another rename has been asked for.
+ */
+function stallFirstRename() {
+  const stuck = gate();
+  const seen = { second: false };
+  let count = 0;
+  const hold = async () => {
+    count += 1;
+    if (count > 1) { seen.second = true; return; }
+    await stuck.wait();
+  };
+  const undoPromise = patch('rename', (rename) => async (...args) => { await hold(); return rename(...args); });
+  const rename = fs.rename;
+  fs.rename = (from, to, done) => { hold().then(() => rename(from, to, done), done); };
+  syncBuiltinESMExports();
+  const undo = () => { fs.rename = rename; syncBuiltinESMExports(); undoPromise(); };
+  return { ...stuck, seen, undo };
+}
+
+/** Resolves once the next temp write is done and whatever follows it at once has run. */
+function nextWriteDone() {
+  const done = Promise.withResolvers();
+  const undo = patch('writeFile', (writeFile) => async (...args) => {
+    await writeFile(...args);
+    setImmediate(done.resolve);
+  });
+  return { done: done.promise, undo };
+}
+
+/** Wait for the write to reach the held rename; fail at once if it finishes some other way. */
+const arrive = (stuck, pending) =>
+  Promise.race([stuck.reached, pending.then(() => assert.fail('the write did not use an asynchronous rename'))]);
+
+test('while a rename is held the process runs on, and a newer write waits and then wins', bounded, async () => {
+  await withHeartbeat(async ({ beatAt, onDisk, files }) => {
+    const stuck = stallFirstRename();
     try {
       const older = beatAt(100);
-      await Promise.race([stuck.reached, older]);
-      await beatAt(200);
+      await arrive(stuck, older);
+      const written = nextWriteDone();
+      let settled = false;
+      const newer = beatAt(200).finally(() => { settled = true; });
+      await written.done;
+      written.undo();
+      // A rename issued out of turn is let finish first, so that the held one lands after it.
+      if (stuck.seen.second) await newer;
+      assert.equal(settled, false, 'the newer write is behind the held rename');
       stuck.release();
-      await older;
+      assert.equal(await older, true);
+      assert.equal(await newer, true);
       assert.equal(await onDisk(), 200);
+      assert.deepEqual(await files(), ONLY_THE_HEARTBEAT);
     } finally {
-      undo();
+      stuck.undo();
+    }
+  });
+});
+
+test('a failed rename does not fail the writes behind it', bounded, async () => {
+  await withHeartbeat(async ({ errors, beatAt, onDisk, files }) => {
+    const stuck = stallFirstRename();
+    try {
+      const older = beatAt(100);
+      await arrive(stuck, older);
+      const written = nextWriteDone();
+      const newer = beatAt(200);
+      await written.done;
+      written.undo();
+      stuck.fail(new Error('EPERM'));
+      assert.equal(await older, false);
+      assert.equal(await newer, true);
+      assert.equal(await beatAt(300), true);
+      assert.equal(await onDisk(), 300);
+      assert.deepEqual(errors, ['EPERM']);
+      assert.deepEqual(await files(), ONLY_THE_HEARTBEAT);
+    } finally {
+      stuck.undo();
+    }
+  });
+});
+
+test('order is by when a write started, so a clock stepped back changes nothing', bounded, async () => {
+  await withHeartbeat(async ({ hb, clock, onDisk }) => {
+    const beat = (t, options) => { clock.t = t; return hb.beat({}, options); };
+    assert.equal(await beat(4000), true);
+    const stuck = stallNextWrite('before its temp write');
+    try {
+      const older = beat(5000);
+      await stuck.reached;
+      // The clock has stepped back. The throttle holds a plain beat; a forced one is written.
+      assert.equal(await beat(1000), false);
+      assert.equal(await beat(1000, { force: true }), true);
+      stuck.release();
+      assert.equal(await older, false);
+      assert.equal(await onDisk(), 1000);
+    } finally {
+      stuck.undo();
+    }
+    assert.equal(await beat(6000), true);
+    assert.equal(await beat(2000, { force: true }), true, 'with nothing overlapping, too');
+    assert.equal(await onDisk(), 2000);
+  });
+});
+
+test('a temp name is not handed out again while its clean-up is unfinished', bounded, async () => {
+  await withHeartbeat(async ({ errors, beatAt, onDisk, files }) => {
+    const cleanup = gate();
+    const undoRm = patch('rm', (rm) => async (path, ...rest) => {
+      if (String(path).endsWith('.tmp')) await cleanup.wait();
+      return rm(path, ...rest);
+    });
+    const undoFail = patch('writeFile', () => async () => { throw new Error('ENOSPC'); });
+    let failed;
+    try {
+      failed = beatAt(100);
+      await cleanup.reached;
+    } finally {
+      undoFail();
+    }
+    const stuck = stallNextWrite('between its temp write and the rename');
+    try {
+      const next = beatAt(200);
+      await stuck.reached;
+      cleanup.release();
+      assert.equal(await failed, false);
+      stuck.release();
+      assert.equal(await next, true, 'its temp file was not removed by the other clean-up');
+      assert.equal(await onDisk(), 200);
+      assert.deepEqual(await files(), ONLY_THE_HEARTBEAT);
+      assert.deepEqual(errors, ['ENOSPC']);
+    } finally {
+      stuck.undo();
+      undoRm();
     }
   });
 });
