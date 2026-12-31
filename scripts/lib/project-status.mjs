@@ -20,10 +20,15 @@ export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 /** Run a command for stdout. Empty string on any failure -- this never throws and never hangs. */
 function sh(cmd, args, timeout = 10_000) {
+  return shOrNull(cmd, args, timeout) ?? '';
+}
+
+/** `sh` for a caller that must tell a failed read (null) from a successful empty one (''). */
+function shOrNull(cmd, args, timeout = 10_000) {
   // shell:false deliberately: git and gh are real executables Node resolves from PATH itself, and
   // cmd.exe would reinterpret arguments (see the shell policy in scripts/gate.mjs).
   const r = spawnSync(cmd, args, { cwd: REPO, encoding: 'utf8', timeout });
-  return r.status === 0 ? (r.stdout || '').trim() : '';
+  return r.status === 0 ? (r.stdout || '').trim() : null;
 }
 
 const jsonOr = (s, fallback) => {
@@ -37,7 +42,10 @@ const jsonOr = (s, fallback) => {
 // ---------------------------------------------------------------- tree
 
 function tree() {
+  const status = shOrNull('git', ['status', '--porcelain']);
   return {
+    // False means the read failed, so the empty `dirty` below says nothing about the tree.
+    dirtyKnown: status !== null,
     branch: sh('git', ['rev-parse', '--abbrev-ref', 'HEAD']) || '?',
     head: sh('git', ['rev-parse', '--short', 'HEAD']) || '?',
     headFull: sh('git', ['rev-parse', 'HEAD']),
@@ -47,7 +55,7 @@ function tree() {
     // NOT `l.slice(3)`: sh() trims the whole stdout, which eats the leading space of a
     // " M path" line, so a fixed offset silently truncated the FIRST filename by one character.
     // Strip the status field by pattern instead, which is correct however the line arrives.
-    dirty: sh('git', ['status', '--porcelain'])
+    dirty: (status ?? '')
       .split('\n')
       .filter(Boolean)
       .map((l) => l.replace(/^[ MADRCU?!]{1,2}\s+/, '').trim())
@@ -189,7 +197,7 @@ export function deployments() {
  * whether it is still being written or waiting on review. No registry, nothing to update, and it
  * cannot disagree with the repository.
  */
-function sprints(prs) {
+function sprints(prs, prsRead) {
   const unmerged = sh('git', ['branch', '-r', '--no-merged', 'origin/protocol/main'])
     .split('\n')
     .map((s) => s.trim())
@@ -214,7 +222,8 @@ function sprints(prs) {
         prTitle: pr ? pr.title : null,
         // A conflicting PR is the state most likely to stall silently, so surface it as its own
         // status rather than folding it into "open".
-        state: pr ? (pr.mergeable === 'CONFLICTING' ? 'conflict' : 'review') : 'building',
+        // With no PR list read, "no PR for this branch" was never established.
+        state: pr ? (pr.mergeable === 'CONFLICTING' ? 'conflict' : 'review') : prsRead ? 'building' : 'unknown',
         age: ages[b]?.rel ?? '',
         iso: ages[b]?.iso ?? '',
       };
@@ -803,19 +812,21 @@ export function collect(opts = {}) {
 
   let prs = [];
   let issues = [];
-  let ghUp = false;
+  let prsRead = false;
+  let issuesRead = false;
   if (useGh) {
     // mergeable is computed asynchronously by GitHub, so it can legitimately come back UNKNOWN.
     // --limit 50 to match the per-head query's `first: 50`. At 40 the two lists silently disagreed
     // between 41 and 50 open PRs -- two counts of "the open PRs" in one screen, which is the class
     // of divergence this board exists to remove.
-    const p = sh('gh', ['pr', 'list', '--state', 'open', '--json', 'number,title,headRefName,mergeable', '--limit', '50'], 20_000);
-    const i = sh('gh', ['issue', 'list', '--state', 'open', '--json', 'number,title', '--limit', '40'], 20_000);
-    if (p || i) {
-      prs = jsonOr(p, []);
-      issues = jsonOr(i, []);
-      ghUp = true;
-    }
+    const p = shOrNull('gh', ['pr', 'list', '--state', 'open', '--json', 'number,title,headRefName,mergeable', '--limit', '50'], 20_000);
+    const i = shOrNull('gh', ['issue', 'list', '--state', 'open', '--json', 'number,title', '--limit', '40'], 20_000);
+    const prList = jsonOr(p ?? '', null);
+    const issueList = jsonOr(i ?? '', null);
+    prsRead = Array.isArray(prList);
+    issuesRead = Array.isArray(issueList);
+    if (prsRead) prs = prList;
+    if (issuesRead) issues = issueList;
   }
 
   return {
@@ -824,11 +835,13 @@ export function collect(opts = {}) {
     gate: gate(),
     launch: launchGates(),
     deployments: deployments(),
-    sprints: sprints(prs),
+    sprints: sprints(prs, prsRead),
     departments: departments(vaultRoot),
     board: board(vaultRoot),
     now: rightNow(),
-    github: { up: ghUp, prs, issues },
+    // `up` means BOTH lists were read, so a renderer that only checks it never shows a failed list
+    // as an empty one.
+    github: { up: prsRead && issuesRead, prsRead, issuesRead, prs, issues },
     // Its own `up` flag, deliberately: this degrades INDEPENDENTLY of the PR list above, so a
     // GraphQL hiccup costs the per-head column and nothing else on the board.
     perHead: useCi ? perHeadCi({ jobs: Boolean(opts.ciJobs) }) : { up: false, reason: 'skipped (--no-ci)', rows: [] },

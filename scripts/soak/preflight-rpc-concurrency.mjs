@@ -107,10 +107,12 @@ export async function measureRpcConcurrency({
     else otherFailures.push(msg);
   }
 
-  const allFailed = concurrency > 0 && rateLimited.length + otherFailures.length === concurrency;
+  // A minority of unrelated failures is tolerated (and reported); once most calls fail, the burst
+  // measured too little to pass on.
+  const mostFailed = (rateLimited.length + otherFailures.length) * 2 > concurrency;
   let reason = null;
   if (rateLimited.length > 0) reason = 'rate-limited';
-  else if (allFailed) reason = 'unmeasurable'; // every call failed, but none in a rate-limit shape
+  else if (mostFailed) reason = 'unmeasurable'; // most calls failed, none in a rate-limit shape
   return { concurrency, rateLimited, otherFailures, ok: reason === null, reason };
 }
 
@@ -132,11 +134,15 @@ async function defaultRun(args) {
  * "sustains" or "survives" the run is the exact defect this function exists to prevent; the test
  * file asserts against that wording on purpose.
  *
- * @param {{concurrency: number, elapsedMs: number}} args
+ * @param {{concurrency: number, elapsedMs: number, failed?: number}} args
  */
-export function formatOkMessage({ concurrency, elapsedMs }) {
+export function formatOkMessage({ concurrency, elapsedMs, failed = 0 }) {
   const seconds = (elapsedMs / 1000).toFixed(1);
-  return `OK — ${concurrency} concurrent eth_getLogs calls returned cleanly in a ${seconds}s `
+  const calls = failed > 0
+    ? `${concurrency - failed} of ${concurrency} concurrent eth_getLogs calls returned cleanly `
+      + `(${failed} failed, not in a rate-limit shape)`
+    : `${concurrency} concurrent eth_getLogs calls returned cleanly`;
+  return `OK — ${calls} in a ${seconds}s `
     + `startup tripwire. This rules out an endpoint already struggling right now; it is NOT `
     + `evidence the endpoint will hold up under this run's concurrency over the next 14 hours.`;
 }
@@ -165,7 +171,9 @@ function main() {
     .then((result) => {
       const elapsedMs = Date.now() - startedAt;
       if (result.ok) {
-        log(formatOkMessage({ concurrency: result.concurrency, elapsedMs }));
+        log(formatOkMessage({
+          concurrency: result.concurrency, elapsedMs, failed: result.otherFailures.length,
+        }));
         process.exit(0);
       }
       console.error('\n[soak] RPC CONCURRENCY PREFLIGHT REFUSED\n');
@@ -182,7 +190,8 @@ function main() {
           + 'Sepolia endpoint, or re-run with SOAK_RPC_CONCURRENCY_CHECK=skip if you have already '
           + 'verified the configured endpoint can sustain this launcher\'s load.\n');
       } else {
-        console.error(`could not complete the measurement — every concurrent call failed, but not in a `
+        console.error(`could not complete the measurement — ${result.otherFailures.length} of `
+          + `${result.concurrency} concurrent calls failed, but not in a `
           + `rate-limit shape (so this is not necessarily throttling, but an unmeasured RPC is not `
           + `evidence it will hold up either):\n`);
         for (const f of result.otherFailures.slice(0, 3)) console.error(`  ${redactUrls(f)}`);
