@@ -16,9 +16,10 @@
  *
  * Writes to one path may overlap: a caller can give up on a slow one and start another. Each
  * unfinished write has a temp file to itself. A write that was started before one already in place
- * is dropped. Only one rename per path is in flight: any other write that becomes ready during it
- * fails at once, and that record is not retried. The rule is start order, not time, and it does not
- * use the clock. `beat()`'s throttle does use the clock: after the clock
+ * is dropped. Only one rename per path is in flight. Any other write that becomes ready during it
+ * does not wait for it: a superseded one is dropped with no error, and the rest fail. Either way it
+ * first removes its own temp file, and that record is not retried. The rule is start order, not
+ * time, and it does not use the clock. `beat()`'s throttle does use the clock: after the clock
  * steps back, plain beats are held until it reaches the last written beat plus `minIntervalMs`,
  * and a forced beat in that time puts an earlier time on disk.
  * A rename that hangs does not block the process, but no later write to that path lands until it

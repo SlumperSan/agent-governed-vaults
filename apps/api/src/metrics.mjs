@@ -29,7 +29,7 @@ const HELP = {
   vault_api_rate_limited_total: ['counter', '429 responses issued to free routes'],
   vault_api_rejected_total: ['counter', 'requests refused on size/URL/method limits'],
   vault_api_errors_total: ['counter', 'unhandled errors turned into a 500'],
-  vault_api_snapshot_reload_failures_total: ['counter', 'snapshot reloads that failed and left stale state serving'],
+  vault_api_snapshot_reload_failures_total: ['counter', 'snapshot reloads counted as failed'],
   vault_api_uptime_seconds: ['gauge', 'seconds since this process started serving'],
   vault_indexer_last_block: ['gauge', 'last block in the snapshot the API is serving'],
   vault_indexer_snapshot_age_seconds: ['gauge', 'seconds since the indexer last wrote the snapshot — the lag signal'],
