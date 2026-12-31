@@ -962,7 +962,7 @@ curl -s localhost:8402/metrics
 | `vault_api_rate_limited_total` | counter | 429s issued |
 | `vault_api_rejected_total` | counter | refused on method/size/URL limits |
 | `vault_api_errors_total` | counter | unhandled errors turned into a 500 |
-| `vault_api_snapshot_reload_failures_total` | counter | reloads that failed, leaving stale state serving |
+| `vault_api_snapshot_reload_failures_total` | counter | reloads counted as failed |
 | `vault_api_uptime_seconds` | gauge | seconds since this process started serving |
 | `vault_indexer_last_block` | gauge | last block in the snapshot being served |
 | **`vault_indexer_snapshot_age_seconds`** | gauge | **seconds since the indexer last wrote the snapshot: the lag signal** |

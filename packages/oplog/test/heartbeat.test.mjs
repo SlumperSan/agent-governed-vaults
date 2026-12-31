@@ -429,6 +429,60 @@ test('an older write that finishes after a newer one failed still lands', bounde
   });
 });
 
+test('a temp name still in use is not handed out after a lower one comes free', bounded, async () => {
+  await withHeartbeat(async ({ errors, beatAt, onDisk, files }) => {
+    const first = stallNextWrite('between its temp write and the rename');
+    const oldest = beatAt(100);
+    await first.reached;
+    const second = stallNextWrite('between its temp write and the rename');
+    const middle = beatAt(200);
+    await second.reached;
+    let third;
+    try {
+      first.release();
+      assert.equal(await oldest, true);
+      third = stallNextWrite('between its temp write and the rename');
+      const newest = beatAt(300);
+      await third.reached;
+      second.release();
+      assert.equal(await middle, true);
+      assert.equal(await onDisk(), 200, 'it put its own record in place');
+      third.release();
+      assert.equal(await newest, true);
+      assert.equal(await onDisk(), 300);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(await files(), ONLY_THE_HEARTBEAT);
+    } finally {
+      third?.undo();
+      second.undo();
+      first.undo();
+    }
+  });
+});
+
+test('an older write still lands after a newer rename failed', bounded, async () => {
+  await withHeartbeat(async ({ errors, beatAt, onDisk, files }) => {
+    const slow = stallNextWrite('before its temp write');
+    const older = beatAt(100);
+    await slow.reached;
+    const stuck = stallFirstRename();
+    try {
+      const newer = beatAt(200);
+      await arrive(stuck, newer);
+      stuck.fail(new Error('EPERM'));
+      assert.equal(await newer, false);
+      slow.release();
+      assert.equal(await older, true);
+      assert.equal(await onDisk(), 100);
+      assert.deepEqual(errors, ['EPERM']);
+      assert.deepEqual(await files(), ONLY_THE_HEARTBEAT);
+    } finally {
+      stuck.undo();
+      slow.undo();
+    }
+  });
+});
+
 // Every order in which three overlapping writes can finish.
 for (const order of [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]) {
   test(`three overlapping writes finishing in the order ${order.join(', ')} never go back in time`, bounded, async () => {
