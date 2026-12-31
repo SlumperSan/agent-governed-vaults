@@ -177,7 +177,7 @@ export function vaultView(vault, wallet, nowSec) {
   const cap = capacity({
     navUsdc: navWadRaw === null ? null : navWadRaw / USDC_SCALAR,
     totalPendingUsdc: vault.totalPendingUsdc ?? null,
-    capacityCapUsdc: vault.capacityCapUsdc ?? 0n,
+    capacityCapUsdc: vault.capacityCapUsdc ?? null,
   });
 
   // The derived freeze state, not the record's own flag, decides whether the position can be

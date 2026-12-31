@@ -113,7 +113,7 @@ export function mapVaultRecords(list, board) {
 
       // Event-derived and real:
       holderCount: v.memberCount ?? 0,
-      capacityCapUsdc: v.capacityCapUsdc ?? '0',
+      capacityCapUsdc: v.capacityCapUsdc ?? null,
 
       // Chain-read enrichment the API does not expose — unknown, not zero:
       frozen: null,

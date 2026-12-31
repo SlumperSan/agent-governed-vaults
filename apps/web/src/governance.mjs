@@ -306,8 +306,10 @@ function big(v) {
 export function proposalRight({ stake, eligibleTotal, proposalThresholdBps }) {
   const s = big(stake);
   const t = big(eligibleTotal);
-  const th = Number(proposalThresholdBps);
+  // `Number(null)` and `Number('')` are 0, which would read a missing threshold as none at all.
+  const th = proposalThresholdBps === null || proposalThresholdBps === '' ? NaN : Number(proposalThresholdBps);
   if (s === null || t === null || t === 0n || !Number.isFinite(th)) return null;
   const bps = Number((s * 10_000n) / t);
-  return { ok: bps >= th, bps, thresholdBps: th, headroomBps: bps - th };
+  // `propose` requires own > 0 (NoWeight) before it looks at the threshold.
+  return { ok: s > 0n && bps >= th, bps, thresholdBps: th, headroomBps: bps - th };
 }

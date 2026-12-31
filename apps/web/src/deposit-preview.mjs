@@ -24,22 +24,25 @@ import { exitFeeBps } from './exit-preview.mjs';
  * Capacity as the contract measures it. `capacityCapUsdc === 0` means the vault opted out
  * (ARCHITECTURE §6 — the cap is optional), which is NOT the same as "full".
  *
+ * A cap that was not read is not an opt-out: it comes back `capped: true`, `determinable: false`
+ * and `cap: null`.
+ *
  * Utilisation needs BOTH live NAV and everyone's escrowed pending, and a source that carries
  * neither (the metered API) would otherwise read as 0% used — a headroom promise drawn from two
  * missing numbers. Pass `null` for an unknown input and `determinable` comes back false with
  * `used`/`usedBps`/`headroom` all null.
  *
  * @param {{navUsdc:bigint|string|null, totalPendingUsdc:bigint|string|null,
- *          capacityCapUsdc:bigint|string}} v
- * @returns {{capped:boolean, determinable:boolean, used:bigint|null, cap:bigint,
+ *          capacityCapUsdc:bigint|string|null}} v
+ * @returns {{capped:boolean, determinable:boolean, used:bigint|null, cap:bigint|null,
  *            headroom:bigint|null, usedBps:number|null}}
  */
 export function capacity({ navUsdc, totalPendingUsdc, capacityCapUsdc }) {
-  const cap = toBig(capacityCapUsdc) ?? 0n;
+  const cap = toBig(capacityCapUsdc);
   const nav = navUsdc === null || navUsdc === undefined ? null : toBig(navUsdc);
   const pending = totalPendingUsdc === null || totalPendingUsdc === undefined ? null : toBig(totalPendingUsdc);
-  if (nav === null || pending === null) {
-    return { capped: cap > 0n, determinable: false, used: null, cap, headroom: null, usedBps: null };
+  if (cap === null || nav === null || pending === null) {
+    return { capped: cap !== 0n, determinable: false, used: null, cap, headroom: null, usedBps: null };
   }
   const used = nav + pending;
   if (cap === 0n) return { capped: false, determinable: true, used, cap: 0n, headroom: null, usedBps: null };
@@ -151,7 +154,8 @@ export function previewDeposit(p) {
       blockers.push({
         code: 'CapacityUnknown',
         title: 'This vault’s remaining capacity cannot be read',
-        detail:
+        // The sentence is about NAV and pending, so it is left off when the cap itself is unread.
+        detail: cap.cap === null ? '' :
           'The cap check counts live NAV plus every escrowed pending deposit, and neither is ' +
           'available from this data source. A deposit could revert CapacityExceeded.',
       });
