@@ -44,11 +44,15 @@ async function statOrNull(p) {
 export async function rotateBackups(path, keep) {
   if (!(keep > 0)) return false;
   if (!(await statOrNull(path))) return false;
+  // Copy FIRST, shift after: a copy that fails (full disk) is retried on every write, and each
+  // retry would otherwise push one more good backup off the end of the ring.
+  const staged = `${backupPath(path, 1)}.tmp`;
+  await copyFile(path, staged);                             // copy, never rename — see the header
   await rm(backupPath(path, keep), { force: true });        // drop the oldest
   for (let n = keep - 1; n >= 1; n -= 1) {                  // .2 → .3, .1 → .2
     if (await statOrNull(backupPath(path, n))) await rename(backupPath(path, n), backupPath(path, n + 1));
   }
-  await copyFile(path, backupPath(path, 1));                // copy, never rename — see the header
+  await rename(staged, backupPath(path, 1));
   return true;
 }
 

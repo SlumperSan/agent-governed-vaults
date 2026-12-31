@@ -48,7 +48,13 @@ export function resolveIndexerConfig(env) {
   const missing = required.filter((k) => !env[k]);
   if (missing.length) throw new Error(`indexer: missing required env: ${missing.join(', ')}`);
 
-  const num = (k, d) => (env[k] != null && env[k] !== '' ? Number(env[k]) : d);
+  // NaN fails every range comparison silently: `START_BLOCK=12,345` indexed from genesis unwarned.
+  const num = (k, d, min = 0) => {
+    if (env[k] == null || env[k] === '') return d;
+    const n = Number(env[k]);
+    if (!Number.isSafeInteger(n) || n < min) throw new Error(`indexer: ${k} must be a whole number >= ${min}, got '${env[k]}'`);
+    return n;
+  };
   const isAddr = (a) => /^0x[0-9a-fA-F]{40}$/.test(a);
   // The zero address SATISFIES isAddr and is truthy, so nothing above rejects it — and it is what
   // `.env.example` ships as a placeholder for every address row. Without this an operator who does
@@ -84,14 +90,14 @@ export function resolveIndexerConfig(env) {
   const pollIntervalMs = num('POLL_INTERVAL_MS', 12_000);
   return {
     rpcUrl: env.RPC_URL,
-    chainId: num('CHAIN_ID', 8453),
+    chainId: num('CHAIN_ID', 8453, 1),
     chainName: env.CHAIN_NAME || 'base',
     addresses,
     configuredAdapters,
     startBlock: num('START_BLOCK', 0),
     statePath,
     confirmations: num('CONFIRMATIONS', 5),
-    batchBlocks: num('BATCH_BLOCKS', 2000),
+    batchBlocks: num('BATCH_BLOCKS', 2000, 1),
     pollIntervalMs,
     ...resolveDurabilityOptions(env),
     heartbeatDir: defaultHeartbeatDir({ ...env, STATE_PATH: statePath }),

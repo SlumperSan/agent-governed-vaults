@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rm, mkdtemp, readFile, readdir, writeFile, stat } from 'node:fs/promises';
+import { rm, mkdir, mkdtemp, readFile, readdir, writeFile, stat } from 'node:fs/promises';
 import { createRotatingWriter, rotateBackups, atomicWriteFile, listBackups, backupPath, resolveDurabilityOptions } from '../src/durable.mjs';
 
 const tmp = () => mkdtemp(join(tmpdir(), 'durable-'));
@@ -154,4 +154,17 @@ test('resolveDurabilityOptions: defaults, overrides, and rejected nonsense', () 
   assert.throws(() => resolveDurabilityOptions({ SNAPSHOT_BACKUPS: '-1' }), /non-negative integer/);
   assert.throws(() => resolveDurabilityOptions({ SNAPSHOT_BACKUPS: 'three' }), /non-negative integer/);
   assert.throws(() => resolveDurabilityOptions({ SNAPSHOT_BACKUP_INTERVAL_MS: 'soon' }), /non-negative number/);
+});
+
+test('a failing copy leaves every existing backup in place', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ring-copyfail-'));
+  try {
+    const path = join(dir, 'state.json');
+    await mkdir(path); // stats fine, cannot be copied: stands in for ENOSPC / EIO mid-copy
+    for (const n of [1, 2, 3]) await writeFile(backupPath(path, n), `good-${n}`);
+    for (let i = 0; i < 3; i += 1) await assert.rejects(rotateBackups(path, 3));
+    for (const n of [1, 2, 3]) assert.equal(await readFile(backupPath(path, n), 'utf8'), `good-${n}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
