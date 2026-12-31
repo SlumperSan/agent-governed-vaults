@@ -242,3 +242,12 @@ test('buildIndexer resumes known vaults from the snapshot and indexes new VaultC
     await rm(path, { force: true });
   }
 });
+
+test('a numeric env var that is not a whole number in range is a config error', () => {
+  for (const [k, value] of [
+    ['START_BLOCK', '12,345'], ['CONFIRMATIONS', 'five'], ['BATCH_BLOCKS', '0'],
+    ['POLL_INTERVAL_MS', '12s'], ['CHAIN_ID', 'base'],
+  ]) {
+    assert.throws(() => resolveIndexerConfig({ ...FULL_ENV, [k]: value }), new RegExp(`${k} must be`), `${k}=${value}`);
+  }
+});

@@ -153,11 +153,6 @@ function castPure(...args) {
   return execFileSync('cast', args, { encoding: 'utf8', maxBuffer: 1 << 24 });
 }
 
-/** A `cast call` returning one value, with the trailing `[1.23e4]` annotation stripped. */
-function call(to, sig, ...args) {
-  return cast('call', to, sig, ...args).split('\n')[0].split(/\s+/)[0].trim();
-}
-
 /**
  * A bigint from a `cast` scalar. Empty input throws rather than becoming 0n: `BigInt('')` is 0n,
  * and a zero that came from a failed read is indistinguishable from a zero the chain returned —
@@ -169,21 +164,41 @@ function big(v) {
   return BigInt(t);
 }
 
-function arg(name, fallback = null) {
-  const i = process.argv.indexOf(`--${name}`);
-  if (i === -1) {
-    if (fallback === null) throw new Error(`missing required --${name}`);
-    return fallback;
-  }
-  return process.argv[i + 1];
-}
+const INTEGER_FLAGS = ['amount-in', 'fee', 'ttl', 'max-slippage-bps', 'floor-buffer-bps'];
+const VALUE_FLAGS = ['vault', 'token-out', 'adapter', ...INTEGER_FLAGS];
+const BOOLEAN_FLAGS = ['accept-partial-window', 'allow-below-derived'];
 
-/** Like `arg`, but returns `null` on absence instead of throwing or requiring a fallback -- for
- * flags that are genuinely optional and whose absence is a meaningful, distinct branch (an
- * override that was not supplied), not a default value. */
-function argOpt(name) {
-  const i = process.argv.indexOf(`--${name}`);
-  return i === -1 ? null : process.argv[i + 1];
+/**
+ * The command line as a Map of flag name to value (`true` for a boolean flag). Anything not
+ * understood throws: an ignored typo leaves a DEFAULT in its place, and the payload printed below
+ * is then for an asset or a tolerance nobody asked for. Exported for
+ * scripts/test/build-rebalance-order-args.test.mjs.
+ */
+export function parseCliArgs(argv) {
+  const opts = new Map();
+  for (let i = 0; i < argv.length; i++) {
+    const name = argv[i].startsWith('--') ? argv[i].slice(2) : '';
+    const takesValue = VALUE_FLAGS.includes(name);
+    if (!takesValue && !BOOLEAN_FLAGS.includes(name)) {
+      // Only the flag name is echoed: what follows "=" or a stray value may carry an RPC key.
+      const what = argv[i].startsWith('--') ? `"${argv[i].split('=')[0]}"` : '(a value with no flag before it)';
+      throw new Error(`unknown argument ${what}. Flags are written --name value; see the usage at the top of this file`);
+    }
+    if (opts.has(name)) throw new Error(`--${name} was given more than once`);
+    if (!takesValue) {
+      opts.set(name, true);
+      continue;
+    }
+    const value = argv[++i];
+    if (value === undefined || value.trim() === '' || value.startsWith('--')) {
+      throw new Error(`--${name} needs a value`);
+    }
+    if (INTEGER_FLAGS.includes(name) && !/^(\d+|0x[0-9a-f]+)$/i.test(value)) {
+      throw new Error(`--${name} "${value}" is not a non-negative integer`);
+    }
+    opts.set(name, value);
+  }
+  return opts;
 }
 
 function fail(msg) {
@@ -191,7 +206,21 @@ function fail(msg) {
   process.exit(1);
 }
 
-async function main() {
+/**
+ * `read` is the chain reader. It is a parameter so that
+ * scripts/test/build-rebalance-order-args.test.mjs can run this with a stub and no `cast`.
+ */
+export async function main(argv = process.argv.slice(2), read = { cast, castPure }) {
+  const opts = parseCliArgs(argv);
+  const { cast, castPure } = read;
+  /** A `cast call` returning one value, with the trailing `[1.23e4]` annotation stripped. */
+  const call = (to, sig, ...args) => cast('call', to, sig, ...args).split('\n')[0].split(/\s+/)[0].trim();
+  const arg = (name, fallback = null) => {
+    const value = opts.get(name) ?? fallback;
+    if (value === null) throw new Error(`missing required --${name}`);
+    return value;
+  };
+
   const vault = arg('vault');
   const amountIn = BigInt(arg('amount-in'));
   const feeTier = BigInt(arg('fee', '100'));
@@ -226,15 +255,10 @@ async function main() {
   const ceilingBps = big(call(vault, 'MAX_REBALANCE_SLIPPAGE_BPS()(uint256)'));
   console.log(`MAX_REBALANCE_SLIPPAGE_BPS (ceiling)  ${ceilingBps}\n`);
 
-  const allowBelowDerived = process.argv.includes('--allow-below-derived');
-  const overrideRaw = argOpt('max-slippage-bps');
+  const allowBelowDerived = opts.has('allow-below-derived');
   let overrideBps = null;
-  if (overrideRaw !== null) {
-    try {
-      overrideBps = BigInt(overrideRaw);
-    } catch {
-      fail(`--max-slippage-bps ${overrideRaw} is not an integer.`);
-    }
+  if (opts.has('max-slippage-bps')) {
+    overrideBps = BigInt(opts.get('max-slippage-bps'));
     const rangeCheck = validateOverrideRange(overrideBps, ceilingBps);
     if (!rangeCheck.ok) fail(rangeCheck.reason);
   }
@@ -288,7 +312,7 @@ async function main() {
   // Default: cover the whole window, plus margin for the gap between running this and proposing.
   const PROPOSE_MARGIN = 3600n;
   const ttl = BigInt(arg('ttl', String(windowEnd + PROPOSE_MARGIN)));
-  const acceptShort = process.argv.includes('--accept-partial-window');
+  const acceptShort = opts.has('accept-partial-window');
 
   // ---- CHECKED BEFORE ANYTHING IS EMITTED ----------------------------------------------------
   // An earlier version printed the payload and `actionHash` and THEN refused, so a reader
@@ -631,7 +655,7 @@ async function main() {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   main().catch((e) => {
-    console.error(e.message);
+    console.error(redactUrls(e.message));
     process.exit(1);
   });
 }
