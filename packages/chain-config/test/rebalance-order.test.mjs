@@ -74,3 +74,23 @@ test('byte identity: every fixed case digests to what the pre-move builder produ
     assert.equal(sha256(stringify(buildRebalanceOrder(input))), GOLDEN_SHA256[name], `case ${name} changed`);
   }
 });
+
+test('a negative floor buffer is refused: it puts minAmountOut under the oracle floor VaultCore requires', () => {
+  const r = buildRebalanceOrder({ ...BASE, floorBufferBps: -50n });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /floor-buffer-bps -50 is negative/);
+  assert.equal(r.payload, undefined);
+  assert.equal(buildRebalanceOrder({ ...BASE, floorBufferBps: 0n }).ok, true, 'zero is the bare floor and stays allowed');
+});
+
+test('an order whose minAmountOut computes to 0 is refused: the adapter reverts BadOrder on it', () => {
+  for (const [name, input] of Object.entries({
+    'zero amountIn': { ...BASE, amountIn: 0n, grossOut: 0n },
+    'zero unitOut, an asset outside the basket': { ...BASE, unitOut: 0n },
+  })) {
+    const r = buildRebalanceOrder(input);
+    assert.equal(r.ok, false, name);
+    assert.match(r.reason, /minAmountOut computes to 0/, name);
+    assert.equal(r.payload, undefined, name);
+  }
+});
