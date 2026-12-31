@@ -15,11 +15,13 @@ import {
   planClaimableEscrow,
   planWiringLockCore,
   planWiringLockSubVaultFactory,
+  formatUnits,
   shortAddress,
   type ClaimableEscrowEntry,
   type UnreadEscrowEntry,
   type Vault,
 } from '../lib/atlas';
+import { escrowAmount } from '../lib/escrow-amount';
 import { readVaultAddresses } from '../lib/chain-actions';
 import { useWallet } from '../lib/wallet';
 
@@ -284,7 +286,7 @@ export function ContractTab({ vault }: Props) {
               reverts on chain anyway, your balance stays escrowed but you still pay the gas fee
               for that transaction. The only cost of claiming is the gas fee for the transaction,
               and USDC is the gas token on Arc.{' '}
-              <span className="mono dim">({c.amount.toString()})</span>
+              <span className="mono dim">({escrowAmount(c.amount, c.asset, addrs?.usdc, vault.basket, formatUnits)})</span>
             </p>
           ))
         : null}
