@@ -177,6 +177,51 @@ test('MUTATION: assertSdnListFresh with the age check inverted would pass the st
   assert.equal(invertedThrows(age, SDN_LIST_MAX_AGE_DAYS), false, 'RED: the inverted predicate silently passes a stale list — this is why the real code compares age > maxAge, not age < maxAge');
 });
 
+// ─────────────────── a fetch date that cannot be trusted is not a fresh list ───────────────────
+
+/** Runs `fn` with `fetchedAt` swapped out, then puts the committed value back. */
+function withFetchedAt(value, fn) {
+  const data = /** @type {{ fetchedAt: string }} */ (SDN_ADDRESS_DATA);
+  const committed = data.fetchedAt;
+  data.fetchedAt = value;
+  try {
+    fn();
+  } finally {
+    data.fetchedAt = committed;
+  }
+}
+
+function assertNotFresh(now) {
+  assert.throws(() => assertSdnListFresh(now), /not a readable date, or is in the future/);
+  assert.throws(() => assertNotSanctioned(CLEAN_ADDRESS, now, 'deposit'), (err) => err instanceof SanctionsListStaleError);
+  assert.ok(sdnListAgeDays(now) > SDN_LIST_MAX_AGE_DAYS, 'WalletConnect.tsx shows the stale notice from this comparison');
+  // Unchanged by the date check: an exit still passes, a listed address is still refused.
+  assert.doesNotThrow(() => assertNotSanctioned(CLEAN_ADDRESS, now, 'requestExit'));
+  assert.throws(() => assertNotSanctioned(KNOWN_LISTED, now, 'requestExit'), (err) => err instanceof SanctionsRefusalError);
+}
+
+const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
+const fromRealNow = (ms) => new Date(Date.now() + ms).toISOString();
+
+test('freshness: a fetchedAt more than one day in the future is not fresh', () => {
+  withFetchedAt(fromRealNow(DAY_MS + MINUTE_MS), () => assertNotFresh());
+  withFetchedAt('2999-01-01T00:00:00.000Z', () => assertNotFresh());
+});
+
+test('freshness: a fetchedAt up to one day in the future is allowed for clock difference', () => {
+  withFetchedAt(fromRealNow(DAY_MS - MINUTE_MS), () => {
+    assert.doesNotThrow(() => assertSdnListFresh());
+    assert.doesNotThrow(() => assertNotSanctioned(CLEAN_ADDRESS, undefined, 'deposit'));
+  });
+});
+
+test('freshness: a fetchedAt that does not parse is not fresh', () => {
+  for (const bad of ['', 'not a date', '2026-13-45T00:00:00.000Z']) {
+    withFetchedAt(bad, () => assertNotFresh());
+  }
+});
+
 // ─────────────────────────────────── the source itself, for build-sdn-list.mjs ───────────────────────────────────
 
 test('sdn-addresses.ts: every vendored address is a plain lowercase 0x + 40 hex chars', () => {
@@ -186,6 +231,28 @@ test('sdn-addresses.ts: every vendored address is a plain lowercase 0x + 40 hex 
 
 test('sdn-addresses.ts: no duplicate addresses', () => {
   assert.equal(new Set(SDN_ADDRESS_DATA.addresses).size, SDN_ADDRESS_DATA.addresses.length);
+});
+
+test('sdn-addresses.ts: addresses are sorted, as the generator writes them', () => {
+  assert.deepEqual(SDN_ADDRESS_DATA.addresses, [...SDN_ADDRESS_DATA.addresses].sort());
+});
+
+test('sdn-addresses.ts: the fields around the list have the shape the generator writes', () => {
+  assert.equal(new Date(SDN_ADDRESS_DATA.fetchedAt).toISOString(), SDN_ADDRESS_DATA.fetchedAt);
+  assert.match(SDN_ADDRESS_DATA.sdnPublishDate, /^\d{2}\/\d{2}\/\d{4}$/);
+  assert.match(SDN_ADDRESS_DATA.sdnRecordCount, /^[1-9]\d*$/);
+});
+
+test('sdn-addresses.ts: the number of addresses fits the counts the file declares', () => {
+  // The file declares no address count. It does declare how many identifiers of each type the
+  // generator read, so a cut list is measured against that rather than against a fixed figure.
+  // Half the ETH count leaves room for one address being listed more than once.
+  const seen = SDN_ADDRESS_DATA.digitalCurrencyIdTypesSeen;
+  const all = Object.values(seen).reduce((sum, n) => sum + n, 0);
+  const eth = seen['Digital Currency Address - ETH'];
+  assert.ok(eth > 0, 'no ETH identifiers declared');
+  assert.ok(SDN_ADDRESS_DATA.addresses.length >= eth / 2, `${SDN_ADDRESS_DATA.addresses.length} addresses for ${eth} ETH identifiers: the list looks cut short`);
+  assert.ok(SDN_ADDRESS_DATA.addresses.length <= all, 'more addresses than identifiers the generator read');
 });
 
 test('sdn-addresses.ts: records its own source URL and fetch date', () => {
