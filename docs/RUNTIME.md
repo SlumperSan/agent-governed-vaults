@@ -174,6 +174,9 @@ Production notes:
   default 12s is conservative). `BATCH_BLOCKS` caps each `getLogs` range for RPC limits.
 - The API serves **stale-but-valid** state if a snapshot reload ever fails (corrupt/partial write),
   and logs it: it never serves a torn read (snapshots are written temp-then-rename).
+- An API reload not finished after 10 s is counted as failed (during a heartbeat write, the new state is already
+  served). With 2 given-up reloads unfinished, no new read starts. A snapshot that always takes over 10 s to
+  read and parse is never served, and the API fails to start.
 - Back up / persist the snapshot volume to avoid a full re-index on a fresh host (or set
   `START_BLOCK` to the deploy block so a cold start skips empty history). The rotating backup ring
   and the restore procedure are in §8.3.

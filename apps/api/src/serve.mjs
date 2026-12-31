@@ -281,11 +281,51 @@ export function facilitatorFromConfig(cfg, { fetchImpl, connection } = {}) {
   return createStubFacilitator();
 }
 
+// One stuck reload is retried within two reload periods plus this of the last good one. The heartbeat
+// budget is max(30 s, 3 periods): at a period near 10 s that leaves almost no room for the retry's own read.
+const RELOAD_LIMIT_MS = 10_000;
+// A stuck file call holds one of Node's 4 default worker threads, so at most 2 given-up reloads may be open.
+const MAX_UNSETTLED_RELOADS = 2;
+
+/**
+ * Settle with `work`, or reject at RELOAD_LIMIT_MS; `work` itself cannot be cancelled. A busy process
+ * can handle a late result before the overdue timer has run, so a monotonic clock decides as well:
+ * `inTime` throws once the limit is reached by either, and `work` calls it before using what it read.
+ * @template T
+ * @param {(inTime: () => void) => Promise<T>} work
+ */
+async function withinLimit(work) {
+  const started = performance.now();
+  const late = () => new Error(`snapshot reload not finished after ${RELOAD_LIMIT_MS} ms`);
+  let fired = false;
+  const inTime = () => {
+    if (fired || performance.now() - started >= RELOAD_LIMIT_MS) throw late();
+  };
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      fired = true;
+      reject(late());
+    }, RELOAD_LIMIT_MS);
+    timer.unref();
+  });
+  const done = work(inTime).then((value) => {
+    inTime();
+    return value;
+  });
+  try {
+    return await Promise.race([done, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Build the API server from config. Loads the initial snapshot and exposes a `reload()` that
  * refreshes state IN PLACE (so createApi's closure stays valid) — fault-tolerant: a malformed or
  * version-mismatched snapshot is logged and the previous good state is kept serving. So is a
  * snapshot that goes missing after one was seen; before the first one, missing means empty.
+ * A reload that does not finish in time is given up as failed; a first read that does not is thrown.
  *
  * `reload()` also drives the two operational signals the API is uniquely placed to report: the
  * snapshot's age (the indexer-lag metric — see metrics.mjs on why age, not blocks-behind) and the
@@ -299,7 +339,7 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
   // The chain's x402 capability, read from contracts/config once at boot. Injectable so a test can
   // supply one without a config directory; absent CHAIN_ID resolves to enabled, as it always was.
   const cap = x402 ?? x402Capability(cfg.network ?? cfg.chainId);
-  const booted = await readSnapshot(cfg.statePath);
+  const booted = await withinLimit(() => readSnapshot(cfg.statePath));
   const state = booted?.state ?? emptyState();
   const fac = facilitator ?? facilitatorFromConfig(cfg);
   // THE CHALLENGE CANNOT NAME THE FEE PAYER UNTIL THE FACILITATOR EXISTS, and the client cannot
@@ -329,17 +369,26 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
     rateLimit, metrics, limits: cfg.limits, trustProxy: cfg.trustProxy, x402: cap, log,
   });
 
+  async function readAndApply(inTime) {
+    const fresh = await readSnapshot(cfg.statePath);
+    // Nothing a late read brings back is used: after a give-up it may be older than what is served.
+    inTime();
+    // A missing file means an empty state only until a snapshot has been seen.
+    if (!fresh && snapshotMtimeMs != null) throw new Error('snapshot file is missing');
+    if (fresh) {
+      // Replace the Map/scalar fields on the SAME object the API closes over.
+      Object.assign(state, fresh.state);
+      snapshotMtimeMs = fresh.mtimeMs;
+    }
+    await heartbeat.beat({ lastBlock: state.lastBlock, vaults: state.vaults.size });
+  }
+
+  let unsettled = 0;
   async function reloadOnce() {
     try {
-      const fresh = await readSnapshot(cfg.statePath);
-      // A missing file means an empty state only until a snapshot has been seen.
-      if (!fresh && snapshotMtimeMs != null) throw new Error('snapshot file is missing');
-      if (fresh) {
-        // Replace the Map/scalar fields on the SAME object the API closes over.
-        Object.assign(state, fresh.state);
-        snapshotMtimeMs = fresh.mtimeMs;
-      }
-      await heartbeat.beat({ lastBlock: state.lastBlock, vaults: state.vaults.size });
+      if (unsettled >= MAX_UNSETTLED_RELOADS) throw new Error(`${unsettled} earlier reloads are still unfinished`);
+      unsettled += 1;
+      await withinLimit((inTime) => readAndApply(inTime).finally(() => { unsettled -= 1; }));
       return true;
     } catch (err) {
       metrics.inc('vault_api_snapshot_reload_failures_total');
