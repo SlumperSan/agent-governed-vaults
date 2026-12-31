@@ -469,3 +469,92 @@ test('a boot read that never finishes fails the start instead of serving an empt
     await assert.rejects(built, /not finished after 10000 ms/);
   });
 });
+
+/** A monotonic clock the test moves by hand. With the timers mocked and never ticked, only it can tell. */
+function controlledClock(t) {
+  const clock = { now: 1_000 };
+  t.mock.method(performance, 'now', () => clock.now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  return clock;
+}
+
+for (const [name, took] of [['past', LIMIT_MS + 200], ['exactly at', LIMIT_MS]]) {
+  test(`a boot read that arrives ${name} the limit before the timer has run fails the start`, bounded, async (t) => {
+    await withSnapshot(async ({ save, build, hook }) => {
+      await save(100);
+      const clock = controlledClock(t);
+      const slow = gate();
+      hook({ during: slow.wait });
+      const built = build();
+      await arrive(slow, built);
+      clock.now += took;
+      slow.release();
+      await assert.rejects(built, /not finished after 10000 ms/);
+    });
+  });
+}
+
+// `parsing` moves the clock inside JSON.parse, after the file has been read and closed.
+for (const [name, took, served] of [['past', LIMIT_MS + 200, false], ['exactly at', LIMIT_MS, false], ['just inside', LIMIT_MS - 1, true]]) {
+  for (const spentOn of ['reading', 'parsing']) {
+    test(`a reload whose result arrives ${name} the limit after ${spentOn}, before the timer has run`, bounded, async (t) => {
+      await withSnapshot(async ({ statePath, save, build, hook }) => {
+        await save(100);
+        const app = await build();
+        assert.equal(await app.reload(), true);
+        const beat = await beatOnDisk(app);
+        await save(101);
+        const hourAgo = new Date(Date.now() - 3_600_000);
+        await utimes(statePath, hourAgo, hourAgo);
+        const clock = controlledClock(t);
+        const slow = gate();
+        hook({ during: slow.wait });
+        const reload = app.reload();
+        await arrive(slow, reload);
+        if (spentOn === 'reading') clock.now += took;
+        else {
+          const parse = JSON.parse;
+          t.mock.method(JSON, 'parse', (...args) => { clock.now += took; return parse(...args); }, { times: 1 });
+        }
+        slow.release();
+
+        assert.equal(await reload, served);
+        assert.equal(app.state.lastBlock, served ? 101 : 100);
+        assert.equal(app.metrics.get('vault_indexer_snapshot_age_seconds') >= 3599, served);
+        assert.equal((await beatOnDisk(app)) !== beat, served);
+        assert.equal(failures(app), served ? 0 : 1);
+      });
+    });
+  }
+}
+
+test('a heartbeat write that finishes late, before the timer has run, leaves the state applied and counts a failure', bounded, async (t) => {
+  await withSnapshot(async ({ save, build }) => {
+    await save(100);
+    const app = await build();
+    await save(101);
+    const clock = controlledClock(t);
+
+    const slow = gate();
+    const { writeFile } = fsPromises;
+    const restore = () => { fsPromises.writeFile = writeFile; syncBuiltinESMExports(); };
+    fsPromises.writeFile = async (p, ...rest) => {
+      if (p !== `${app.heartbeat.path}.tmp`) return writeFile(p, ...rest);
+      restore();
+      await slow.wait();
+      return writeFile(p, ...rest);
+    };
+    syncBuiltinESMExports();
+    try {
+      const reload = app.reload();
+      await arrive(slow, reload);
+      clock.now += LIMIT_MS;
+      slow.release();
+      assert.equal(await reload, false);
+      assert.equal(app.state.lastBlock, 101);
+      assert.equal(failures(app), 1);
+    } finally {
+      restore();
+    }
+  });
+});

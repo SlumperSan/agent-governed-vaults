@@ -281,22 +281,43 @@ export function facilitatorFromConfig(cfg, { fetchImpl, connection } = {}) {
   return createStubFacilitator();
 }
 
-// Two reload periods plus this fit the heartbeat budget, max(30 s, 3 periods), so one stuck reload is not stale.
+// One stuck reload is retried within two reload periods plus this of the last good one. The heartbeat
+// budget is max(30 s, 3 periods): at a period near 10 s that leaves almost no room for the retry's own read.
 const RELOAD_LIMIT_MS = 10_000;
 // A stuck file call holds one of Node's 4 default worker threads, so at most 2 given-up reloads may be open.
 const MAX_UNSETTLED_RELOADS = 2;
 
-/** Settle with `work`, or reject after RELOAD_LIMIT_MS. `work` itself cannot be cancelled. */
-function withinLimit(work, onLimit = () => {}) {
+/**
+ * Settle with `work`, or reject at RELOAD_LIMIT_MS; `work` itself cannot be cancelled. A busy process
+ * can handle a late result before the overdue timer has run, so a monotonic clock decides as well:
+ * `inTime` throws once the limit is reached by either, and `work` calls it before using what it read.
+ * @template T
+ * @param {(inTime: () => void) => Promise<T>} work
+ */
+async function withinLimit(work) {
+  const started = performance.now();
+  const late = () => new Error(`snapshot reload not finished after ${RELOAD_LIMIT_MS} ms`);
+  let fired = false;
+  const inTime = () => {
+    if (fired || performance.now() - started >= RELOAD_LIMIT_MS) throw late();
+  };
   let timer;
   const limit = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      onLimit();
-      reject(new Error(`snapshot reload not finished after ${RELOAD_LIMIT_MS} ms`));
+      fired = true;
+      reject(late());
     }, RELOAD_LIMIT_MS);
     timer.unref();
   });
-  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+  const done = work(inTime).then((value) => {
+    inTime();
+    return value;
+  });
+  try {
+    return await Promise.race([done, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -318,7 +339,7 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
   // The chain's x402 capability, read from contracts/config once at boot. Injectable so a test can
   // supply one without a config directory; absent CHAIN_ID resolves to enabled, as it always was.
   const cap = x402 ?? x402Capability(cfg.network ?? cfg.chainId);
-  const booted = await withinLimit(readSnapshot(cfg.statePath));
+  const booted = await withinLimit(() => readSnapshot(cfg.statePath));
   const state = booted?.state ?? emptyState();
   const fac = facilitator ?? facilitatorFromConfig(cfg);
   // THE CHALLENGE CANNOT NAME THE FEE PAYER UNTIL THE FACILITATOR EXISTS, and the client cannot
@@ -348,10 +369,10 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
     rateLimit, metrics, limits: cfg.limits, trustProxy: cfg.trustProxy, x402: cap, log,
   });
 
-  async function readAndApply(givenUp) {
+  async function readAndApply(inTime) {
     const fresh = await readSnapshot(cfg.statePath);
-    // Whatever a given-up read brings back may be older than what is served by now.
-    if (givenUp()) return;
+    // Nothing a late read brings back is used: after a give-up it may be older than what is served.
+    inTime();
     // A missing file means an empty state only until a snapshot has been seen.
     if (!fresh && snapshotMtimeMs != null) throw new Error('snapshot file is missing');
     if (fresh) {
@@ -367,9 +388,7 @@ export async function buildApiServer(cfg, { facilitator, log = loggerFromEnv('ap
     try {
       if (unsettled >= MAX_UNSETTLED_RELOADS) throw new Error(`${unsettled} earlier reloads are still unfinished`);
       unsettled += 1;
-      let givenUp = false;
-      const work = readAndApply(() => givenUp).finally(() => { unsettled -= 1; });
-      await withinLimit(work, () => { givenUp = true; });
+      await withinLimit((inTime) => readAndApply(inTime).finally(() => { unsettled -= 1; }));
       return true;
     } catch (err) {
       metrics.inc('vault_api_snapshot_reload_failures_total');
