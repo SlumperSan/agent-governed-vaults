@@ -45,7 +45,11 @@ export function createIndexerDaemon({ statePath, fetchEvents, headBlock, confirm
     const to = Math.min(safeHead, from + batchBlocks - 1);
 
     const events = await fetchEvents(from, to);
-    for (const e of events) apply(state, e);
+    // Fold into a copy: a throw part-way must not leave the cursor inside a half-applied batch,
+    // which the next poll would resume past and the next snapshot would persist.
+    const next = structuredClone(state);
+    for (const e of events) apply(next, e);
+    Object.assign(state, next);
     // Advance the cursor to `to` even if no events landed, so we don't re-scan empty ranges.
     if (state.lastBlock < to) {
       state.lastBlock = to;

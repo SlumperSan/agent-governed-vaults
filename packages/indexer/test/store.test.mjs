@@ -7,6 +7,7 @@ import { rm } from 'node:fs/promises';
 import { applyAll, apply, vaultView, leaderboard, queuedExitBacklog, modeFExitRateBps, memberPosition, emptyState } from '../src/projections.mjs';
 import { serializeState, deserializeState, saveSnapshot, loadSnapshot, resumeCursor } from '../src/store.mjs';
 import { createIndexerDaemon } from '../src/daemon.mjs';
+import { resolveIndexerConfig } from '../src/index-runner.mjs';
 
 const V = '0x' + '1'.repeat(40);
 const A = '0x' + 'a'.repeat(40);
@@ -389,4 +390,57 @@ test('a snapshot that indexed events but predates pendingMembers is refused, not
   const empty = JSON.parse(JSON.stringify(serializeState(emptyState())));
   delete empty.pendingMembers;
   assert.equal(deserializeState(empty).pendingMembers.size, 0);
+});
+
+test('a batch that throws part-way leaves the cursor and state where they were', async () => {
+  const path = join(tmpdir(), `daemon-partial-${process.pid}-${Date.now()}.json`);
+  try {
+    const events = [
+      ev('DepositActivated', 2, 0, V, { member: A, sharesMinted: 100n }),
+      ev('DepositActivated', 2, 1, V, { member: B, sharesMinted: 0n }), // apply() refuses this one
+      ev('DepositActivated', 2, 2, V, { member: B, sharesMinted: 40n }),
+    ];
+    const ranges = [];
+    const d = createIndexerDaemon({
+      statePath: path,
+      fetchEvents: async (from, to) => { ranges.push([from, to]); return events; },
+      headBlock: async () => 7,
+      confirmations: 5,
+    });
+    await assert.rejects(d.tick(), /zero post-mint balance/);
+    await assert.rejects(d.tick(), /zero post-mint balance/, 'the same range is retried, not skipped');
+    assert.deepEqual(ranges, [[0, 2], [0, 2]]);
+    assert.equal(d.getState().lastBlock, 0);
+    assert.equal(d.getState().vaults.size, 0, 'no half-applied batch to snapshot on shutdown');
+  } finally {
+    await rm(path, { force: true });
+  }
+});
+
+// A literal env object, so these run without reading any environment file.
+const CFG_ENV = {
+  RPC_URL: 'http://localhost:1',
+  FACTORY_ADDRESS: V, OPERATOR_REGISTRY_ADDRESS: V, SUBVAULT_REGISTRY_ADDRESS: V, GOVERNANCE_ADDRESS: V,
+};
+const NUMERIC = {
+  CHAIN_ID: ['chainId', 8453], START_BLOCK: ['startBlock', 0], CONFIRMATIONS: ['confirmations', 5],
+  BATCH_BLOCKS: ['batchBlocks', 2000], POLL_INTERVAL_MS: ['pollIntervalMs', 12_000],
+};
+
+test('a blank numeric env var takes the documented default, not 0', () => {
+  for (const [k, [field, fallback]] of Object.entries(NUMERIC)) {
+    for (const blank of ['', ' ', '\t']) {
+      assert.equal(resolveIndexerConfig({ ...CFG_ENV, [k]: blank })[field], fallback, `${k}=${JSON.stringify(blank)}`);
+    }
+  }
+});
+
+test('negative, fractional and out-of-range numeric env vars are config errors', () => {
+  const bad = Object.keys(NUMERIC).flatMap((k) => [[k, '-1'], [k, '1.5']]);
+  bad.push(['CHAIN_ID', '0'], ['BATCH_BLOCKS', '0'], ['POLL_INTERVAL_MS', '0'], ['POLL_INTERVAL_MS', '2147483648']);
+  for (const [k, value] of bad) {
+    assert.throws(() => resolveIndexerConfig({ ...CFG_ENV, [k]: value }), new RegExp(`${k} must be`), `${k}=${value}`);
+  }
+  assert.equal(resolveIndexerConfig({ ...CFG_ENV, CONFIRMATIONS: '0' }).confirmations, 0);
+  assert.equal(resolveIndexerConfig({ ...CFG_ENV, POLL_INTERVAL_MS: '2147483647' }).pollIntervalMs, 2_147_483_647);
 });

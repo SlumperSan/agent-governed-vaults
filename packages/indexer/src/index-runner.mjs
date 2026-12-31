@@ -36,7 +36,7 @@ import { loadSnapshot, resumeCursor, createSnapshotWriter, verifySnapshot, forma
 import { loggerFromEnv } from '../../oplog/src/logger.mjs';
 import { createHeartbeat, defaultHeartbeatDir } from '../../oplog/src/heartbeat.mjs';
 import { createShutdown } from '../../oplog/src/shutdown.mjs';
-import { resolveDurabilityOptions } from '../../oplog/src/durable.mjs';
+import { resolveDurabilityOptions, numberFromEnv } from '../../oplog/src/durable.mjs';
 
 /**
  * Parse + validate the indexer config from a raw env object. Pure and testable (no I/O).
@@ -48,7 +48,12 @@ export function resolveIndexerConfig(env) {
   const missing = required.filter((k) => !env[k]);
   if (missing.length) throw new Error(`indexer: missing required env: ${missing.join(', ')}`);
 
-  const num = (k, d) => (env[k] != null && env[k] !== '' ? Number(env[k]) : d);
+  // NaN fails every range comparison silently: `START_BLOCK=12,345` indexed from genesis unwarned.
+  const num = (k, d, min = 0, max = Number.MAX_SAFE_INTEGER) => {
+    const n = numberFromEnv(env, k, d);
+    if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`indexer: ${k} must be a whole number from ${min} to ${max}, got '${env[k]}'`);
+    return n;
+  };
   const isAddr = (a) => /^0x[0-9a-fA-F]{40}$/.test(a);
   // The zero address SATISFIES isAddr and is truthy, so nothing above rejects it — and it is what
   // `.env.example` ships as a placeholder for every address row. Without this an operator who does
@@ -81,17 +86,18 @@ export function resolveIndexerConfig(env) {
     if (!isAddr(a)) throw new Error(`indexer: ADAPTER_ADDRESSES contains a non-address entry: ${a}`);
   }
   const statePath = env.STATE_PATH || './data/indexer-state.json';
-  const pollIntervalMs = num('POLL_INTERVAL_MS', 12_000);
+  // 0 would poll with no delay, and a delay above 2^31-1 makes the timer fire after 1 ms.
+  const pollIntervalMs = num('POLL_INTERVAL_MS', 12_000, 1, 2_147_483_647);
   return {
     rpcUrl: env.RPC_URL,
-    chainId: num('CHAIN_ID', 8453),
+    chainId: num('CHAIN_ID', 8453, 1),
     chainName: env.CHAIN_NAME || 'base',
     addresses,
     configuredAdapters,
     startBlock: num('START_BLOCK', 0),
     statePath,
     confirmations: num('CONFIRMATIONS', 5),
-    batchBlocks: num('BATCH_BLOCKS', 2000),
+    batchBlocks: num('BATCH_BLOCKS', 2000, 1),
     pollIntervalMs,
     ...resolveDurabilityOptions(env),
     heartbeatDir: defaultHeartbeatDir({ ...env, STATE_PATH: statePath }),
