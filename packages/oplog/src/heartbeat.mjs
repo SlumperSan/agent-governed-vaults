@@ -15,10 +15,10 @@
  * see a torn heartbeat and conclude a healthy service is broken.
  *
  * Writes to one path may overlap: a caller can give up on a slow one and start another. Each
- * unfinished write has a temp file to itself, and only one rename per path is in flight: a write
- * that becomes ready during another's rename fails at once, so it is lost until the next beat. A
- * write that was started before one already in place is dropped. The rule is start order, not
- * time, and it does not use the clock. `beat()`'s throttle does use the clock: after the clock
+ * unfinished write has a temp file to itself. A write that was started before one already in place
+ * is dropped. Only one rename per path is in flight: any other write that becomes ready during it
+ * fails at once, and that record is not retried. The rule is start order, not time, and it does not
+ * use the clock. `beat()`'s throttle does use the clock: after the clock
  * steps back, plain beats are held until it reaches the last written beat plus `minIntervalMs`,
  * and a forced beat in that time puts an earlier time on disk.
  * A rename that hangs does not block the process, but no later write to that path lands until it
@@ -48,7 +48,7 @@ const writers = new Map();
 
 /**
  * @returns {Promise<boolean>} false if a write started after this one is already in place, so
- *   nothing was written. Rejects if another rename for this path is unfinished.
+ *   nothing was written. Otherwise rejects if another rename for this path is unfinished.
  */
 export async function writeHeartbeatFile(path, rec) {
   let w = writers.get(path);
