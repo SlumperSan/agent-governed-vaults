@@ -156,10 +156,15 @@ export function summarizeSequencer(samples) {
  * and reading it as "healthy" is exactly the mistake that would let a real freeze go unrecorded.
  * The median is used rather than the configured interval so a sampler restarted with different
  * settings does not report every sample as a gap.
- * @param {any[]} samples
+ *
+ * A sample with no `chainNow` (the sampler's `{t, error}` line for a failed block read) is left
+ * out, so the gap is measured between the timed samples either side of it. Subtracting from it
+ * gives NaN, which compares false against every threshold and hides the whole hole.
+ * @param {any[]} allSamples
  * @param {number} maxGapMult
  */
-export function findGaps(samples, maxGapMult) {
+export function findGaps(allSamples, maxGapMult) {
+  const samples = allSamples.filter((s) => Number.isFinite(s.chainNow));
   const deltas = [];
   for (let i = 1; i < samples.length; i++) deltas.push(samples[i].chainNow - samples[i - 1].chainNow);
   if (deltas.length === 0) return { gaps: [], medianSec: 0 };
@@ -403,9 +408,10 @@ export function verdictOf(byAsset, canaryRows) {
     const worst = [...readable].sort((a, b) => b.maxAgeFractionOfBound - a.maxAgeFractionOfBound)[0] ?? null;
     return { verdict: 'NO_EVENT_WORST_CASE_DOCUMENTED', breached, worst, canaryTracked: null, canaryAssetRows: assetRows.length };
   }
-  // If the chain breached, at least one canary ASSET row must have left 'ok', or the canary missed
-  // it. Zero asset rows is therefore "not tracked" — `.some()` on an empty list is false, which is
-  // the correct and deliberate reading: no coverage is not coverage.
-  const canaryTracked = assetRows.some((r) => r.status !== 'ok');
+  // If the chain breached, at least one canary ASSET row must be in 'alert', or the canary missed
+  // it. `skipped` is not enough: that is how a blind per-asset detector reports (`detectorBroken`
+  // in packages/canary/src/signal.mjs). Zero asset rows is therefore "not tracked" — `.some()` on
+  // an empty list is false, which is the correct and deliberate reading: no coverage is not coverage.
+  const canaryTracked = assetRows.some((r) => r.status === 'alert');
   return { verdict: 'STALENESS_EVENT_OBSERVED', breached, worst: null, canaryTracked, canaryAssetRows: assetRows.length };
 }

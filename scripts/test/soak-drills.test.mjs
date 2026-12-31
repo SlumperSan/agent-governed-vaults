@@ -2419,3 +2419,30 @@ test('lib.mjs cast() redacts the RPC URL key from the message it throws when cas
   assert.ok(out.message.includes('base-sepolia.g.alchemy.com'), `host should survive: ${out.message}`);
   assert.ok(!out.message.includes(KEY), `thrown message leaks the RPC key: ${out.message}`);
 });
+
+// ───────────────────────── drill 4: evidence that is not there ─────────────────────────
+
+test('a blind (skipped) canary asset row does not count as tracking a freeze', () => {
+  // The canary writes `skipped` for a per-asset DETECTOR BROKEN result, the same status the
+  // `flavor` row carries. It saw nothing, so it cannot certify that the canary saw the freeze.
+  const byAsset = summarize([liveSample('t1', 1, { asset: { priceReverts: true } })]);
+  const rows = oracleCanaryRows({
+    transitions: { [`oracle-freshness|0xvault|${WETH}`]: { status: 'skipped', since: 1 } },
+  });
+  const r = verdictOf(byAsset, rows);
+  assert.equal(r.canaryAssetRows, 1);
+  assert.equal(r.canaryTracked, false);
+});
+
+test('findGaps reports the hole left by samples that could not read chain time', () => {
+  // oracle-sampler writes `{t, error}` with no `chainNow` when the block read fails.
+  const failed = (t) => ({ t, error: 'chain time unreadable: timeout' });
+  const samples = [
+    sample('a', 1000), sample('b', 1120), sample('c', 1240),
+    failed('x'), failed('y'),
+    sample('d', 8440), sample('e', 8560),
+  ];
+  const { gaps, medianSec } = findGaps(samples, 3);
+  assert.equal(medianSec, 120);
+  assert.deepEqual(gaps, [{ afterSample: 'c', beforeSample: 'd', gapSec: 7200, medianSec: 120 }]);
+});
