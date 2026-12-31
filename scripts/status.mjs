@@ -115,7 +115,9 @@ if (d.launch.rows.length) {
 
 // ---------------------------------------------------------------- sprints
 
-if (d.sprints.length) {
+if (!d.sprintsRead) {
+  say(MD ? '## Sprints in flight\n\nUnknown: `git branch` failed.\n' : `\n${C.b}SPRINTS${C.x}   ${C.y}unknown: git branch failed${C.x}`);
+} else if (d.sprints.length) {
   if (MD) {
     say(`## Sprints in flight\n`);
     say('| Team | Branch | State | PR | Last commit |');

@@ -85,6 +85,8 @@ export function gateCaveats(g, headFull) {
   const caveats = [
     !sameCommit && 'ran on a DIFFERENT commit',
     g.treeDirty && 'ran against a dirty tree',
+    // gate.mjs writes null when its `git status` failed.
+    g.treeDirty === null && 'could not check for a dirty tree: git status failed',
     g.mode?.quick && 'was --quick (no gas snapshot)',
     g.mode?.only && `was --only ${g.mode.only.join(',')}`,
     // `passed` is a boolean and cannot say "nothing ran", so the count says it instead. Written by
@@ -198,7 +200,10 @@ export function deployments() {
  * cannot disagree with the repository.
  */
 function sprints(prs, prsRead) {
-  const unmerged = sh('git', ['branch', '-r', '--no-merged', 'origin/protocol/main'])
+  const listed = shOrNull('git', ['branch', '-r', '--no-merged', 'origin/protocol/main']);
+  // Null, not an empty list: a failed read never established that everything is merged.
+  if (listed === null) return null;
+  const unmerged = listed
     .split('\n')
     .map((s) => s.trim())
     .filter((s) => s && !s.includes('->') && s !== 'origin/protocol/main')
@@ -829,13 +834,16 @@ export function collect(opts = {}) {
     if (issuesRead) issues = issueList;
   }
 
+  const inFlight = sprints(prs, prsRead);
+
   return {
     at: new Date().toISOString(),
     tree: tree(),
     gate: gate(),
     launch: launchGates(),
     deployments: deployments(),
-    sprints: sprints(prs, prsRead),
+    sprints: inFlight ?? [],
+    sprintsRead: inFlight !== null,
     departments: departments(vaultRoot),
     board: board(vaultRoot),
     now: rightNow(),

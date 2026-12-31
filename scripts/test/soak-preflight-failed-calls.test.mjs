@@ -25,6 +25,17 @@ function preflight(failFirst) {
   });
 }
 
+test('three failed calls of five, the smallest majority, refuse the preflight', () => {
+  const r = preflight(3);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /3 of 5 concurrent calls failed/);
+});
+
+test('two failed calls of five, a minority, still pass', () => {
+  const r = preflight(2);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
 test('four failed calls of five refuse the preflight with exit 1', () => {
   const r = preflight(4);
   assert.equal(r.status, 1, r.stdout + r.stderr);
