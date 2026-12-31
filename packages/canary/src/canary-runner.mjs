@@ -165,8 +165,8 @@ export const ARC_MAINNET_USDC_USD_FEED = '0x84ea90ac252dc437031461836db516421914
 export function resolveCanaryConfig(env) {
   if (!env.RPC_URL) throw new Error('canary: missing required env: RPC_URL');
 
-  // A typo must stop the process: NaN compares false against everything, so it would silently
-  // disarm the bound it was meant to set (a stale depeg feed would read as in band).
+  // A typo must stop the process: NaN compares false against everything, so for some settings it
+  // silently disarms the bound it was meant to set (a stale depeg feed would read as in band).
   const num = (k, d) => {
     if (env[k] == null || env[k] === '') return d;
     const n = String(env[k]).trim() ? Number(env[k]) : NaN; // Number() reads blank text as 0

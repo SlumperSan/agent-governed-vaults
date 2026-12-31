@@ -144,3 +144,23 @@ test('an extra-operator leak still alerts each time while the registry operator 
   assert.match(lines[1], /^DETECTOR BROKEN /);
   assert.match(lines[2], /^ALERT .*FEE ROUTING VIOLATION/);
 });
+
+test('an excused extra-operator transfer is not reported clean while the registry operator address is unreadable', async () => {
+  const ROGUE = `0x${'9'.repeat(40)}`;
+  const contracts = healthyVault({
+    [REGISTRY]: { operatorOf: () => 7n, operatorAddressOf: () => ({ transport: true }) },
+  });
+  const [r] = await checkFeeRouting({
+    reader: mockReader({
+      contracts,
+      logs: [
+        transfer(ROGUE, 1n),
+        log(VAULT, 'ExitSettled', 150, { member: ROGUE, sharesBurned: 1n, usdcPaid: 1n, exitFeeBps: 0n, perfFeeUsdc: 0n }),
+      ],
+    }),
+    vault: VAULT, usdc: USDC, operatorRegistry: REGISTRY, extraOperators: [ROGUE], ...W,
+  });
+  assert.equal(r.status, 'skipped');
+  assert.equal(r.detail.detectorBroken, true);
+  assert.match(r.message, /operatorAddressOf\(7\) is unreadable/);
+});
