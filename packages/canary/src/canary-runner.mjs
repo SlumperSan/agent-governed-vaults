@@ -169,7 +169,7 @@ export function resolveCanaryConfig(env) {
   // disarm the bound it was meant to set (a stale depeg feed would read as in band).
   const num = (k, d) => {
     if (env[k] == null || env[k] === '') return d;
-    const n = Number(env[k]);
+    const n = String(env[k]).trim() ? Number(env[k]) : NaN; // Number() reads blank text as 0
     if (!Number.isFinite(n)) throw new Error(`canary: ${k} is not a number: ${env[k]}`);
     return n;
   };

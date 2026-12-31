@@ -10,6 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkFeeRouting } from '../src/signals/fee-routing.mjs';
+import { createTransitionTracker } from '../src/transitions.mjs';
 import { mockReader, healthyVault, log, VAULT, USDC, REGISTRY, OPERATOR, MEMBER, FEE_ENGINE } from './helpers.mjs';
 
 const W = { fromBlock: 100, toBlock: 200 };
@@ -102,7 +103,7 @@ test('OK on an unattested vault — operatorId 0 means there is no operator to l
 test('DEGRADED, not OK, when the registry is unreadable', async () => {
   const [r] = await run([transfer(OPERATOR, 1n)], healthyVault({ [REGISTRY]: { operatorOf: () => ({ revert: '0xdeadbeef' }) } }));
   assert.equal(r.status, 'skipped');
-  assert.notEqual(r.status, 'ok');
+  assert.equal(r.detail.detectorBroken, true);
 });
 
 test('matches the operator address case-insensitively', async () => {
@@ -123,4 +124,23 @@ test('an unreadable operator address is a BLIND detector, never a clean or unatt
     assert.equal(r.detail.detectorBroken, true);
     assert.match(r.message, /operatorAddressOf\(7\) is unreadable/);
   }
+});
+
+test('an extra-operator leak still alerts each time while the registry operator address is unreadable', async () => {
+  const ROGUE = `0x${'9'.repeat(40)}`;
+  const contracts = healthyVault({
+    [REGISTRY]: { operatorOf: () => 7n, operatorAddressOf: () => ({ transport: true }) },
+  });
+  const tracker = createTransitionTracker();
+  const lines = [];
+  for (const logs of [[transfer(ROGUE, 1n)], [], [transfer(ROGUE, 2n)]]) {
+    const results = await checkFeeRouting({
+      reader: mockReader({ contracts, logs }),
+      vault: VAULT, usdc: USDC, operatorRegistry: REGISTRY, extraOperators: [ROGUE], ...W,
+    });
+    lines.push(tracker.observe(results).map((t) => t.line).join());
+  }
+  assert.match(lines[0], /^ALERT .*FEE ROUTING VIOLATION/);
+  assert.match(lines[1], /^DETECTOR BROKEN /);
+  assert.match(lines[2], /^ALERT .*FEE ROUTING VIOLATION/);
 });

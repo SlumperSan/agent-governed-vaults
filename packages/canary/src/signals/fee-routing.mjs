@@ -27,7 +27,7 @@
  */
 
 import { ERC20_TRANSFER_EVENT, EXIT_SETTLED_EVENT, OPERATOR_REGISTRY_VIEWS } from '../abis.mjs';
-import { ok, alert, skipped, detectorBroken, shortAddr } from '../signal.mjs';
+import { ok, alert, detectorBroken, shortAddr } from '../signal.mjs';
 
 export const SIGNAL = 'fee-routing';
 
@@ -70,9 +70,9 @@ export async function checkFeeRouting({ reader, vault, usdc, operatorRegistry, e
   if (operatorRegistry) {
     const idRes = await reader.tryRead(operatorRegistry, OPERATOR_REGISTRY_VIEWS, 'operatorOf', [vault]);
     if (!idRes.ok) {
-      return [skipped({
+      return [detectorBroken({
         signal: SIGNAL, vault,
-        message: `fee routing skipped on vault ${shortAddr(vault)}: operatorOf() is unreadable on the registry: ${idRes.error}`,
+        message: `FEE ROUTING DETECTOR BLIND on vault ${shortAddr(vault)}: operatorOf() is unreadable on the registry (${idRes.error}), so fee routing was not checked`,
         detail: { vault, operatorRegistry, kind: idRes.kind ?? null },
       })];
     }
