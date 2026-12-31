@@ -62,17 +62,24 @@ const BOXES = /** @type {const} */ ([
 ]);
 
 for (const [box, show, errId, act] of BOXES) {
-  test(`${box} box: a decimal comma shows the message and Continue stays blocked`, () => {
-    for (const typed of ['1,5', '0,5', '1.000,5', ',5']) {
+  test(`${box} box: a comma shows the message and Continue stays blocked`, () => {
+    for (const typed of ['1,5', '1,500', '1,500.00', '1.500,00']) {
       const { body, acts } = show(typed);
       assert.ok(body.includes(`<span class="err" id="${errId}">${MESSAGE}</span>`), `'${typed}' shows no message`);
       assert.match(acts, new RegExp(`data-act="${act}" disabled>Continue<`), `'${typed}' leaves Continue armed`);
     }
   });
 
-  test(`${box} box: a grouped thousands amount is accepted`, () => {
-    const { body, acts } = show('1,500');
-    assert.ok(!body.includes(`id="${errId}"`));
-    assert.match(acts, new RegExp(`data-act="${act}">Continue<`));
+  test(`${box} box: an amount without a comma is accepted`, () => {
+    for (const typed of ['1.5', '1500', '1500.00']) {
+      const { body, acts } = show(typed);
+      assert.ok(!body.includes(`id="${errId}"`), `'${typed}' shows an error`);
+      assert.match(acts, new RegExp(`data-act="${act}">Continue<`), `'${typed}' is blocked`);
+    }
   });
 }
+
+test('neither box shows an example amount with a comma', () => {
+  const examples = [...html.matchAll(/<input id="(?:amt|shr)"[^>]*?placeholder="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(examples, ['1000.00']);
+});
