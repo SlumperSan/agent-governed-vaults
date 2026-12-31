@@ -150,6 +150,16 @@ export function summarizeSequencer(samples) {
 }
 
 /**
+ * Chain time covered by the series, from its first timed sample to its last. The sampler's
+ * `{t, error}` lines carry no `chainNow`. `null` when no sample has one.
+ * @param {any[]} samples
+ */
+export function chainSpanSec(samples) {
+  const timed = samples.filter((s) => Number.isFinite(s.chainNow));
+  return timed.length ? timed[timed.length - 1].chainNow - timed[0].chainNow : null;
+}
+
+/**
  * Find sampling gaps against the series' own median interval.
  *
  * Gaps must be visible rather than interpolated: a period with no samples is missing evidence,
@@ -160,6 +170,10 @@ export function summarizeSequencer(samples) {
  * A sample with no `chainNow` (the sampler's `{t, error}` line for a failed block read) is left
  * out, so the gap is measured between the timed samples either side of it. Subtracting from it
  * gives NaN, which compares false against every threshold and hides the whole hole.
+ *
+ * A run of such lines at the start or end of the series has a timed sample on one side only, so
+ * that gap is measured on the lines' wall clock `t`, against the same threshold. With fewer than
+ * two timed samples there is no median, and any such run with elapsed time is reported.
  * @param {any[]} allSamples
  * @param {number} maxGapMult
  */
@@ -167,16 +181,21 @@ export function findGaps(allSamples, maxGapMult) {
   const samples = allSamples.filter((s) => Number.isFinite(s.chainNow));
   const deltas = [];
   for (let i = 1; i < samples.length; i++) deltas.push(samples[i].chainNow - samples[i - 1].chainNow);
-  if (deltas.length === 0) return { gaps: [], medianSec: 0 };
   const sorted = [...deltas].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
+  const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
   const gaps = [];
+  const edge = (from, to) => {
+    const d = Math.round((Date.parse(to.t) - Date.parse(from.t)) / 1000);
+    if (d > median * maxGapMult) gaps.push({ afterSample: from.t, beforeSample: to.t, gapSec: d, medianSec: median });
+  };
+  if (samples.length > 0) edge(allSamples[0], samples[0]);
   for (let i = 1; i < samples.length; i++) {
     const d = samples[i].chainNow - samples[i - 1].chainNow;
     if (median > 0 && d > median * maxGapMult) {
       gaps.push({ afterSample: samples[i - 1].t, beforeSample: samples[i].t, gapSec: d, medianSec: median });
     }
   }
+  if (samples.length > 0) edge(samples[samples.length - 1], allSamples[allSamples.length - 1]);
   return { gaps, medianSec: median };
 }
 
@@ -348,8 +367,7 @@ export function summarizeFreezeSafety(samples) {
  *    green without retiring the reason for the allowlist below: the row still evidences nothing
  *    about an asset either way.
  *  - `flavor` is the `DETECTOR BROKEN` row emitted when the oracle answers neither known ABI. It is
- *    `skipped` too, and counting it would be strictly worse: a BLIND detector would certify that
- *    the canary tracked the freeze.
+ *    `skipped`, and it says the detector is blind, not that any asset froze.
  *
  * An address-shaped allowlist is used rather than a `!== 'sequencer'` denylist precisely because
  * the denylist would have missed `flavor`, and would miss the next meta key someone adds.
