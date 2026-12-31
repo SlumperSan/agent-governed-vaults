@@ -112,7 +112,9 @@ export function parseArgs(argv, env = {}) {
   }
   if (maxAgeMs != null && !(Number.isFinite(maxAgeMs) && maxAgeMs >= 0))
     throw new Error('ops-check: max-age-ms must be a number, zero or more');
-  const listed = services.length ? services : (env.OPS_CHECK_SERVICES ? env.OPS_CHECK_SERVICES.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_SERVICES);
+  const listed = services.length ? services : (env.OPS_CHECK_SERVICES?.trim() ? env.OPS_CHECK_SERVICES.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_SERVICES);
+  // An empty list would report "0/0 healthy": nothing checked, exit 0.
+  if (!listed.length) throw new Error('ops-check: OPS_CHECK_SERVICES names no service');
   return { help: false, dir, maxAgeMs, services: listed };
 }
 
