@@ -238,3 +238,15 @@ test('proposalRight reports passive dilution below the proposal threshold', () =
 
   assert.equal(proposalRight({ stake: 1n, eligibleTotal: 0n, proposalThresholdBps: 500 }), null);
 });
+
+test('proposalRight: zero stake carries no right to propose, even at a zero threshold', () => {
+  // Governance.propose: require(own > 0, NoWeight()) runs before the threshold check.
+  assert.equal(proposalRight({ stake: 0n, eligibleTotal: 100n, proposalThresholdBps: 0 }).ok, false);
+  assert.equal(proposalRight({ stake: 1n, eligibleTotal: 100n, proposalThresholdBps: 0 }).ok, true);
+});
+
+test('proposalRight: an unread threshold is unknown, never a threshold of zero', () => {
+  for (const proposalThresholdBps of [null, undefined, '']) {
+    assert.equal(proposalRight({ stake: 1n, eligibleTotal: 100n, proposalThresholdBps }), null);
+  }
+});

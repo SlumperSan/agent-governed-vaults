@@ -260,3 +260,14 @@ test('position resolves the parent-vault carve-out from the record, not from a g
   assert.equal(root.parent, null);
   assert.equal(position(root, { ...holding, vault: root.address }, NOW, null).voting.reason, 'full');
 });
+
+test('a record with no capacity cap reads as unknown capacity, not uncapped', () => {
+  const [rec] = mapVaultRecords([{ vault: '0x' + '7'.repeat(40), operatorId: 4, memberCount: 12, attested: true }], []);
+  assert.equal(rec.capacityCapUsdc, null);
+
+  // NAV and pending supplied, so only the cap is missing.
+  const view = vaultView({ ...rec, navWad: 10n ** 18n, totalPendingUsdc: 0n }, null, NOW);
+  assert.equal(view.capacity.determinable, false);
+  assert.equal(view.capacity.capped, true);
+  assert.equal(view.facts.capacityKnown, false);
+});

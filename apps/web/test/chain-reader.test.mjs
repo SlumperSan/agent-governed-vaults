@@ -901,3 +901,9 @@ test('everything the indexer cannot carry is either filled here or still listed 
     );
   }
 });
+
+test('assembleVault reads an omitted proposal as unread, not as known absent', () => {
+  const core = { navWad: wad(1), totalShares: wad(1), idleUsdc: 0n, usdcScalar: 10n ** 12n, totalPendingUsdc: 0n, oracle: ORACLE, governance: GOV, creator: VAULT };
+  assert.equal(assembleVault({ address: VAULT, core }).proposal, 'unknown');
+  assert.equal(assembleVault({ address: VAULT, core, proposal: null }).proposal, null);
+});

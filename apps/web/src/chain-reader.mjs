@@ -39,6 +39,8 @@
  * mean opposite things to a holder deciding whether to exit.
  */
 
+import { PROPOSAL_UNKNOWN } from './governance.mjs';
+
 /** `Governance.ProposalType`, by ordinal. Mirrors `PROPOSAL_TYPES` in governance.mjs. */
 export const PROPOSAL_TYPE_BY_ORDINAL = Object.freeze(['Rebalance', 'RuleChange', 'ChildAllocation']);
 
@@ -760,7 +762,9 @@ export function assembleVault(r) {
         blacklistedReadAt: safety?.blacklistedReadAt ?? LEG_SAFETY_UNREAD.blacklistedReadAt,
       };
     }),
-    proposal: r.proposal ?? null,
+    // `null` is a caller's KNOWN-ABSENT. An omitted proposal was never read, and `null` would
+    // resolve its exits to Mode I.
+    proposal: r.proposal === undefined ? PROPOSAL_UNKNOWN : r.proposal,
     governanceConfig: r.governanceConfig ?? null,
 
     // Freshness travels with the data, so a stale render is visible rather than silent.
