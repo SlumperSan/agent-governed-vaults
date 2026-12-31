@@ -33,7 +33,8 @@
  * What it will NOT do is report an absence of EVIDENCE as an absence of events. A series whose
  * samples are all unreadable yields `INSUFFICIENT_EVIDENCE` and fails the drill, because "nothing
  * broke" and "nothing was measured" are opposite claims. So does a series in which one asset was
- * never read and no other asset breached.
+ * never read and no other asset breached. A series whose chain time does not rise from one timed
+ * sample to the next fails too.
  *
  * ## The property that actually matters: freeze safety
  *
@@ -55,7 +56,7 @@ import { ROOT, log, assert, openState } from './lib.mjs';
 import { deploymentPath, loadDeployment } from './deployment.mjs';
 import {
   readSeries, summarize, chainSpanSec, findGaps, summarizeFreezeSafety, summarizeSequencer, oracleCanaryRows, verdictOf,
-  freezeSafetyReport,
+  freezeSafetyReport, orderFaults,
 } from './series-analysis.mjs';
 
 const dep = loadDeployment(deploymentPath(ROOT));
@@ -73,6 +74,14 @@ log('(read-only: this drill signs nothing and needs no key)');
 
 const { samples, torn } = readSeries(SERIES);
 if (torn) log(`WARNING: ${torn} unparseable line(s) in the series — a sampler killed mid-write`);
+
+// Before anything is reduced: a series out of order is not a record of the window.
+const disorder = orderFaults(samples);
+const at = (s) => `sample ${s.position} (t ${s.t}, chain time ${s.chainNow})`;
+const pairs = disorder.map((f) => `${at(f.from)} then ${at(f.to)}`);
+for (const pair of pairs.slice(0, 5)) log(`SERIES OUT OF ORDER: ${pair}`);
+assert(disorder.length === 0,
+  `chain time does not rise between ${disorder.length} pair(s) of samples, first ${pairs[0]} — an RPC serving an older block, or a mixed series file, so the window must be sampled again`);
 
 const first = samples[0];
 const last = samples[samples.length - 1];
@@ -139,9 +148,10 @@ if (result.verdict === 'INSUFFICIENT_EVIDENCE') {
 } else if (result.verdict === 'STALENESS_EVENT_OBSERVED') {
   log('VERDICT: STALENESS EVENT OBSERVED');
   for (const a of result.breached) log(`  ${a.symbol}: ${a.breachSamples}/${a.readableSamples} readable samples frozen (priceWad reverted)`);
+  const untrackedNames = result.untracked?.join(', ');
   assert(result.canaryTracked,
-    `a staleness breach was observed on-chain but no canary oracle-freshness row keyed by a BASKET ASSET is in alert (${result.canaryAssetRows} such row(s) exist) — the canary did NOT track the freeze. Per-vault meta rows (sequencer, flavor) are excluded on purpose: neither evidences anything about an asset.`);
-  log('  canary tracked the event (at least one ASSET row is in alert)');
+    `a staleness breach was observed on-chain but for ${untrackedNames} no canary oracle-freshness row of its own keyed by a BASKET ASSET is in alert (${result.canaryAssetRows} such row(s) exist) — the canary did NOT track the freeze. Per-vault meta rows (sequencer, flavor) are excluded on purpose: neither evidences anything about an asset.`);
+  log('  canary tracked the event (no breached asset is left without an alert row)');
 } else {
   log('VERDICT: NO STALENESS EVENT IN THE WINDOW — documenting worst-case age instead (per #21)');
   if (result.worst) {

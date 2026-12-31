@@ -70,6 +70,7 @@ export function summarize(samples) {
     for (const a of s.assets ?? []) {
       const acc = (byAsset[a.symbol] ??= {
         symbol: a.symbol,
+        asset: null,
         samples: 0,
         readableSamples: 0,
         unreadableSamples: 0,
@@ -90,6 +91,7 @@ export function summarize(samples) {
         worstAt: null,
       });
       acc.samples++;
+      if (a.asset) acc.asset = a.asset;
       if (a.unreadable) { acc.unreadableSamples++; continue; }
       acc.readableSamples++;
 
@@ -157,6 +159,31 @@ export function summarizeSequencer(samples) {
 export function chainSpanSec(samples) {
   const timed = samples.filter((s) => Number.isFinite(s.chainNow));
   return timed.length ? timed[timed.length - 1].chainNow - timed[0].chainNow : null;
+}
+
+/**
+ * The places where chain time does not rise from one timed sample to the next. A series that goes
+ * back or stands still is not a record of the window, so drill 4 fails on any such pair.
+ *
+ * A line identical to one already seen is a repeat of the same observation and is skipped. Lines
+ * with no `chainNow` are not timed. Positions count from 1 over all the parsed samples. The series
+ * is read in the order it was written and is never sorted.
+ * @param {any[]} samples
+ */
+export function orderFaults(samples) {
+  const seen = new Set();
+  const faults = [];
+  let prev = null;
+  for (const [i, s] of samples.entries()) {
+    if (!Number.isFinite(s.chainNow)) continue;
+    const line = JSON.stringify(s);
+    if (seen.has(line)) continue;
+    seen.add(line);
+    const cur = { position: i + 1, t: s.t, chainNow: s.chainNow };
+    if (prev && cur.chainNow <= prev.chainNow) faults.push({ from: prev, to: cur });
+    prev = cur;
+  }
+  return faults;
 }
 
 /**
@@ -429,10 +456,14 @@ export function verdictOf(byAsset, canaryRows) {
     const worst = [...readable].sort((a, b) => b.maxAgeFractionOfBound - a.maxAgeFractionOfBound)[0] ?? null;
     return { verdict: 'NO_EVENT_WORST_CASE_DOCUMENTED', breached, worst, canaryTracked: null, canaryAssetRows: assetRows.length };
   }
-  // If the chain breached, at least one canary ASSET row must be in 'alert', or the canary missed
-  // it. `skipped` is not enough: that is how a blind per-asset detector reports (`detectorBroken`
-  // in packages/canary/src/signal.mjs). Zero asset rows is therefore "not tracked" — `.some()` on
-  // an empty list is false, which is the correct and deliberate reading: no coverage is not coverage.
-  const canaryTracked = assetRows.some((r) => r.status === 'alert');
-  return { verdict: 'STALENESS_EVENT_OBSERVED', breached, worst: null, canaryTracked, canaryAssetRows: assetRows.length };
+  // Every breached asset needs a canary row of its own in 'alert', or the canary missed it.
+  // `skipped` is not enough: that is how a blind per-asset detector reports (`detectorBroken` in
+  // packages/canary/src/signal.mjs). No coverage is not coverage. A breached asset whose samples
+  // carry no address cannot be matched, so any asset row in 'alert' serves for it.
+  const alerted = new Set(assetRows.filter((r) => r.status === 'alert').map((r) => r.subject.toLowerCase()));
+  const untracked = breached
+    .filter((a) => (a.asset ? !alerted.has(a.asset.toLowerCase()) : alerted.size === 0))
+    .map((a) => a.symbol);
+  const canaryTracked = untracked.length === 0;
+  return { verdict: 'STALENESS_EVENT_OBSERVED', breached, worst: null, canaryTracked, untracked, canaryAssetRows: assetRows.length };
 }

@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   readSeries, summarize, chainSpanSec, findGaps, summarizeFreezeSafety, summarizeSequencer,
-  oracleCanaryRows, verdictOf, isAssetSubject, isBreachSample, freezeSafetyReport,
+  oracleCanaryRows, verdictOf, isAssetSubject, isBreachSample, freezeSafetyReport, orderFaults,
 } from '../soak/series-analysis.mjs';
 import {
   sequencerState, attributeAsset, classifyCallError, SEL_STALE_ORACLE, SEL_NO_PENDING,
@@ -751,7 +751,9 @@ test('drill 4 names the assets it could not read', () => {
     path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
     'utf8',
   );
-  assert.match(drill4, /no readable observation for \$\{unreadNames\}/);
+  assert.match(drill4, /const unreadNames = result\.unread\.join\(', '\) \|\| 'any asset';/);
+  assert.match(drill4, /contains no readable observation for \$\{unreadNames\}`\);/);
+  assert.match(drill4, /drill 4 collected no readable observation for \$\{unreadNames\} across the window/);
 });
 
 test('unreadableObservations sums ACROSS assets — two assets contribute two per sample', () => {
@@ -2531,3 +2533,114 @@ test('findGaps counts a gap only past the limit, at the edges and in the middle'
   assert.deepEqual(sizes([...goods, good(600)]), []);
   assert.deepEqual(sizes([...goods, good(601)]), [361]);
 });
+
+// ───────────────────────── drill 4: series order ─────────────────────────
+
+const stamp = (sec) => new Date(Date.UTC(2026, 0, 1) + sec * 1000).toISOString();
+const chain = (...secs) => secs.map((sec, i) => sample(stamp(i * 60), sec));
+const positions = (samples) => orderFaults(samples).map((f) => [f.from.position, f.to.position]);
+
+test('orderFaults names every pair of a reversed series and does not sort it', () => {
+  const samples = chain(240, 180, 120);
+  assert.deepEqual(positions(samples), [[1, 2], [2, 3]]);
+  assert.deepEqual(orderFaults(samples)[0], {
+    from: { position: 1, t: stamp(0), chainNow: 240 },
+    to: { position: 2, t: stamp(60), chainNow: 180 },
+  });
+  assert.deepEqual(samples.map((s) => s.chainNow), [240, 180, 120]);
+});
+
+test('orderFaults reports one step back', () => {
+  assert.deepEqual(positions(chain(60, 180, 120, 240)), [[2, 3]]);
+});
+
+test('orderFaults reports an equal chain time with a changed reading', () => {
+  const samples = chain(60, 120, 120, 180);
+  samples[2].assets[0].priceReverts = true;
+  assert.deepEqual(positions(samples), [[2, 3]]);
+});
+
+test('orderFaults accepts an exact repeated line, next to the first copy or later', () => {
+  const [a, b, c] = chain(60, 120, 180);
+  assert.deepEqual(orderFaults([a, b, structuredClone(b), c]), []);
+  assert.deepEqual(orderFaults([a, b, c, structuredClone(b)]), []);
+});
+
+test('orderFaults ignores error lines and keeps the positions of the whole series', () => {
+  const failed = { t: stamp(1), error: 'chain time unreadable: timeout' };
+  const [a, b] = chain(60, 120);
+  assert.deepEqual(orderFaults([failed, a, failed, b, failed]), []);
+  const [c, d] = chain(120, 60);
+  assert.deepEqual(positions([c, failed, d]), [[1, 3]]);
+});
+
+test('the committed series rises at every timed sample', () => {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'evidence', 'soak-freeze-safety-series.jsonl');
+  const { samples } = readSeries(file);
+  assert.ok(samples.length > 1);
+  assert.deepEqual(orderFaults(samples), []);
+});
+
+test('drill 4 fails on a series out of order and names both samples', () => {
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.match(drill4, /const disorder = orderFaults\(samples\);/);
+  assert.match(drill4, /const at = \(s\) => `sample \$\{s\.position\} \(t \$\{s\.t\}, chain time \$\{s\.chainNow\}\)`;/);
+  assert.match(drill4, /const pairs = disorder\.map\(\(f\) => `\$\{at\(f\.from\)\} then \$\{at\(f\.to\)\}`\);/);
+  assert.match(drill4, /assert\(disorder\.length === 0,\s+`chain time does not rise between \$\{disorder\.length\} pair\(s\) of samples, first \$\{pairs\[0\]\}/);
+});
+
+// ───────────────────────── drill 4: the right asset ─────────────────────────
+
+const twoAssets = (frozenWeth, frozenLink) => summarize([{
+  t: 't1', chainNow: 1,
+  assets: [
+    { symbol: 'WETH', asset: WETH, priceReverts: frozenWeth },
+    { symbol: 'LINK', asset: LINK, priceReverts: frozenLink },
+  ],
+}]);
+const alertOn = (subject) => ({ subject, status: 'alert' });
+
+test('an alert row for another asset does not track a breach', () => {
+  const r = verdictOf(twoAssets(true, false), [alertOn(LINK)]);
+  assert.equal(r.canaryTracked, false);
+  assert.deepEqual(r.untracked, ['WETH']);
+});
+
+test('two breached assets with one alert are not tracked', () => {
+  const r = verdictOf(twoAssets(true, true), [alertOn(WETH)]);
+  assert.equal(r.canaryTracked, false);
+  assert.deepEqual(r.untracked, ['LINK']);
+  assert.equal(verdictOf(twoAssets(true, true), [alertOn(WETH), alertOn(LINK)]).canaryTracked, true);
+});
+
+test('the alert row address is matched ignoring case', () => {
+  assert.equal(verdictOf(twoAssets(false, true), [alertOn(LINK.toLowerCase())]).canaryTracked, true);
+});
+
+test('breached assets with no row are not tracked, with or without an address', () => {
+  assert.deepEqual(verdictOf(twoAssets(true, true), []).untracked, ['WETH', 'LINK']);
+  const noAddress = summarize([sample('t1', 1, { asset: { priceReverts: true } })]);
+  assert.equal(verdictOf(noAddress, []).canaryTracked, false);
+});
+
+test('an asset address first seen on a later sample is still required', () => {
+  const s = summarize([
+    { t: 't1', chainNow: 1, assets: [{ symbol: 'WETH', priceReverts: true }] },
+    { t: 't2', chainNow: 2, assets: [{ symbol: 'WETH', asset: WETH, unreadable: true }] },
+  ]);
+  assert.equal(verdictOf(s, [alertOn(LINK)]).canaryTracked, false);
+});
+
+test('drill 4 names the assets the canary did not track', () => {
+  const drill4 = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'soak', 'drill4-oraclefreeze.mjs'),
+    'utf8',
+  );
+  assert.match(drill4, /const untrackedNames = result\.untracked\?\.join\(', '\);/);
+  assert.match(drill4, /a staleness breach was observed on-chain but for \$\{untrackedNames\} no canary/);
+  assert.doesNotMatch(drill4, /at least one ASSET row/);
+});
+
