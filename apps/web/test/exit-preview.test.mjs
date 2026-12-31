@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * The exit calculator against hand-computed VaultCore values. The point of these is the ORDER of
- * the integer divisions, not the arithmetic: `_settleExit` floors at each `/`, so an
+ * the integer operations, not the arithmetic: `_settleExit` floors at each `/`, so an
  * algebraically-identical reordering returns a different number of tokens.
  */
 import { test } from 'node:test';
@@ -44,10 +44,9 @@ test('secondsUntilFeeBps answers "how long until this costs me nothing"', () => 
 test('previewExit reproduces the contract order of operations under truncation', () => {
   // Chosen so the intermediate divisions actually floor.
   // ts = 3, burn = 1, keepBps = 9950 (0.50% fee).
-  //   slice  = 1000 * 1 / 3 * 9950 / 10000 = 333 * 9950 / 10000 = 3313350/10000 = 331
-  //   Reordered as (1000 * 9950 / 10000) * 1 / 3 you would get 995/3 = 331 too, so also pin a
-  //   case where the two differ: bal = 7, ts = 3 → 7*1/3 = 2 → 2*9950/10000 = 1;
-  //   reordered: 7*9950/10000 = 6 → 6/3 = 2. The contract pays 1.
+  //   slice  = 1000 * (1 * 9950) / (3 * 10000) = 9950000 / 30000 = 331
+  //   bal = 7: 7 * 9950 / 30000 = 69650 / 30000 = 2. Dividing by ts first would give
+  //   7/3 = 2 → 2*9950/10000 = 1. The contract divides once and pays 2.
   const r = previewExit({
     burnShares: 1n,
     memberShares: 1n,
@@ -65,7 +64,29 @@ test('previewExit reproduces the contract order of operations under truncation',
   assert.equal(r.feeBps, 50n);
   assert.equal(r.keepBps, 9950n);
   assert.equal(r.slices[0].amount, 331n);
-  assert.equal(r.slices[1].amount, 1n, 'must floor per-step, not once at the end');
+  assert.equal(r.slices[1].amount, 2n, 'must floor once, on ts * BPS');
+});
+
+test('previewExit: both legs divide once by ts * BPS, so no unit is lost to an early floor', () => {
+  // idle = 200 USDC units, bal = 200, ts = 199, burn = 1, keepBps = 9950, so both legs are
+  // exactly one unit: 200 * 9950 / (199 * 10000) = 1990000 / 1990000 = 1.
+  // Cash leg in WAD: 200e12 * 9950 / 1990000 = 1e12, so usdcPay = 1 and nothing is short.
+  // Dividing by ts first gives floor(200e12 / 199) = 1005025125628, then * 9950 / 10000 =
+  // 999999999999 (0 USDC units), and floor(200 / 199) = 1, then 1 * 9950 / 10000 = 0 tokens.
+  const r = previewExit({
+    burnShares: 1n,
+    memberShares: 1n,
+    totalShares: 199n,
+    idleUsdc: 200n,
+    basket: [{ symbol: 'WETH', balance: 200n, decimals: 18 }],
+    exitFeeMaxBps: 50,
+    exitFeeDecayPeriodSec: 100n,
+    tenureSec: 0n,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.usdcPay, 1n);
+  assert.equal(r.slices[0].amount, 1n);
+  assert.equal(r.coversFromChildren, false);
 });
 
 test('previewExit: idle USDC leg follows cashTargetWad → /usdcScalar → cap at idle', () => {

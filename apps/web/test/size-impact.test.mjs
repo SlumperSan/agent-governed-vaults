@@ -166,7 +166,7 @@ test('MATERIALITY_BPS sits above the measured rounding-error range and below a p
 
 test('tickBoundaries walks outward in tickSpacing steps, nearest first, on both sides', () => {
   assert.deepEqual(tickBoundaries({ currentTick: 0, tickSpacing: 60, direction: 1, count: 3 }), [60, 120, 180]);
-  assert.deepEqual(tickBoundaries({ currentTick: 0, tickSpacing: 60, direction: -1, count: 3 }), [-60, -120, -180]);
+  assert.deepEqual(tickBoundaries({ currentTick: 0, tickSpacing: 60, direction: -1, count: 3 }), [0, -60, -120]);
   // A tick that is not itself on a boundary still walks from the nearest ones around it.
   assert.deepEqual(tickBoundaries({ currentTick: 67, tickSpacing: 60, direction: 1, count: 2 }), [120, 180]);
   assert.deepEqual(tickBoundaries({ currentTick: 67, tickSpacing: 60, direction: -1, count: 2 }), [60, 0]);
@@ -219,4 +219,35 @@ test('valueRawAtSpot converts through the live spot price symmetrically', () => 
   assert.ok(Math.abs(inToken1 - 400) < 1e-6);
   const back = valueRawAtSpot({ sqrtPriceX96, amountRaw: inToken1, amountIsToken0: false });
   assert.ok(Math.abs(back - 100) < 1e-6);
+});
+
+// Uniswap v3 counts a position as active while tickLower <= tick < tickUpper, so a price sitting
+// on a boundary crosses that boundary first on the way down (nextInitializedTickWithinOneWord with
+// lte = true includes the current tick).
+test('tickBoundaries includes the current tick when walking down from a boundary', () => {
+  assert.deepEqual(tickBoundaries({ currentTick: 120, tickSpacing: 60, direction: -1, count: 2 }), [120, 60]);
+  assert.deepEqual(tickBoundaries({ currentTick: -120, tickSpacing: 60, direction: -1, count: 2 }), [-120, -180]);
+  assert.deepEqual(tickBoundaries({ currentTick: 120, tickSpacing: 60, direction: 1, count: 2 }), [180, 240]);
+});
+
+test('sizeForecast measures capacity to the edge tick itself when the price sits inside a tick', () => {
+  const liquidity = 10n ** 12n;
+  const liveTick = 9.9; // slot0 reports tick 9, the price is most of the way to tick 10
+  const sqrtPriceX96 = BigInt(Math.round(1.0001 ** (liveTick / 2) * Q96));
+  const sqrtP = 1.0001 ** (liveTick / 2);
+  const material = -(liquidity / 2n);
+
+  const up = sizeForecast({
+    liquidity, sqrtPriceX96, currentTick: 9, direction: 1, tokenInIsToken0: false,
+    ticks: [{ tick: 10, liquidityNet: material }],
+  });
+  const expectedUp = Number(liquidity) * (1.0001 ** 5 - sqrtP);
+  assert.ok(Math.abs(up.capacityInRaw / expectedUp - 1) < 1e-6, `${up.capacityInRaw} vs ${expectedUp}`);
+
+  const down = sizeForecast({
+    liquidity, sqrtPriceX96, currentTick: 9, direction: -1, tokenInIsToken0: true,
+    ticks: [{ tick: 0, liquidityNet: material }],
+  });
+  const expectedDown = Number(liquidity) * (1 - 1 / sqrtP);
+  assert.ok(Math.abs(down.capacityInRaw / expectedDown - 1) < 1e-6, `${down.capacityInRaw} vs ${expectedDown}`);
 });

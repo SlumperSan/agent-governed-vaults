@@ -161,3 +161,20 @@ test('the entry path is an inference when windowCleared cannot be read', () => {
   const uncertain = previewDeposit(openVault).consequences.find((c) => c.code === 'ObservationWindow');
   assert.match(uncertain.detail, /skip opt-in/i);
 });
+
+test('an unread cap is unknown, never uncapped', () => {
+  for (const capacityCapUsdc of [null, undefined]) {
+    const c = capacity({ navUsdc: usdc(1), totalPendingUsdc: 0n, capacityCapUsdc });
+    assert.equal(c.determinable, false);
+    assert.equal(c.capped, true, 'so no caller falls through to its uncapped branch');
+    assert.equal(c.cap, null);
+    assert.equal(c.headroom, null);
+    assert.equal(c.usedBps, null);
+  }
+});
+
+test('an unread cap blocks the deposit without claiming NAV and pending were unread', () => {
+  const r = previewDeposit({ ...openVault, capacityCapUsdc: null });
+  assert.equal(r.ok, false);
+  assert.equal(r.blockers.find((b) => b.code === 'CapacityUnknown')?.detail, '');
+});

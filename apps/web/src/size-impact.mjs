@@ -60,9 +60,9 @@ export function tickBoundaries({ currentTick, tickSpacing, direction, count }) {
     let t = base + spacing;
     for (let i = 0; i < count; i++, t += spacing) out.push(t);
   } else {
-    // First boundary AT OR BELOW currentTick — but if currentTick sits exactly on `base`,
-    // crossing DOWN first meets the boundary below it, not `base` itself.
-    let t = base >= currentTick ? base - spacing : base;
+    // First boundary AT OR BELOW currentTick. A position is active while
+    // tickLower <= tick < tickUpper, so a price on `base` crosses `base` itself first.
+    let t = base;
     for (let i = 0; i < count; i++, t -= spacing) out.push(t);
   }
   return out;
@@ -118,13 +118,13 @@ export function findMaterialEdge({ liquidity, ticks, direction }) {
 }
 
 /**
- * sqrt(price) at `currentTick + deltaTicks`, given the EXACT current sqrtPriceX96 as an anchor.
- * Exact identity — sqrtP(t) = sqrtP(t0) * 1.0001^((t-t0)/2) — deliberately used in RELATIVE form
- * rather than the absolute tick->sqrtPrice conversion: `deltaTicks` here is at most
- * `MAX_TICK_WALK * tickSpacing`, a small exponent, so float64 carries it to far more precision
- * than a dollar-rounded forecast needs, with no need to port Uniswap's own vendored, GPL-licensed
- * TickMath bit-manipulation (contracts/test/retired/vendor/TickMath.sol) into this MIT-licensed
- * module for a computation this identity gives directly.
+ * sqrt(price) `deltaTicks` away from an anchor price, by the identity
+ * sqrtP(t) = sqrtP(t0) * 1.0001^((t-t0)/2). It is exact only when the anchor IS the price at t0.
+ * The live `slot0` price usually sits inside its tick, so a tick's own price is taken from the
+ * anchor 2**96 (tick 0), never from the live price. float64 carries the exponent to far more
+ * precision than a dollar-rounded forecast needs, with no need to port Uniswap's own vendored,
+ * GPL-licensed TickMath bit-manipulation (contracts/test/retired/vendor/TickMath.sol) into this
+ * MIT-licensed module.
  * @param {bigint} sqrtPriceX96
  * @param {number} deltaTicks
  * @returns {number} unscaled sqrt-price ratio (raw token1 per raw token0, square-rooted)
@@ -183,7 +183,7 @@ export function priceImpactFrac(sqrtPBefore, sqrtPAfter) {
  * @param {Object} p
  * @param {bigint} p.liquidity
  * @param {bigint} p.sqrtPriceX96
- * @param {number} p.currentTick
+ * @param {number} p.currentTick             accepted from the caller; the capacity figure does not depend on it
  * @param {1|-1} p.direction          +1 for a deposit that moves price up, -1 for one that moves
  *   it down (the caller derives this from which side of the pool USDC sits on)
  * @param {boolean} p.tokenInIsToken0 whether the token being GIVEN IN (USDC for a deposit, the
@@ -202,7 +202,7 @@ export function priceImpactFrac(sqrtPBefore, sqrtPAfter) {
  * }}
  */
 export function sizeForecast({
-  liquidity, sqrtPriceX96, currentTick, direction, tokenInIsToken0, ticks, requestedAmountInRaw = null,
+  liquidity, sqrtPriceX96, direction, tokenInIsToken0, ticks, requestedAmountInRaw = null,
 }) {
   const edge = findMaterialEdge({ liquidity, ticks, direction });
   if (edge.readFailed) {
@@ -220,8 +220,8 @@ export function sizeForecast({
       ticksWalked: edge.ticksWalked, cappedByLimit: edge.cappedByLimit,
     };
   }
-  const deltaTicks = edge.edgeTick - currentTick;
-  const targetSqrtP = sqrtRatioAtOffset(sqrtPriceX96, deltaTicks);
+  // The edge tick's own price: `currentTick` is only the floor of the live price's tick.
+  const targetSqrtP = sqrtRatioAtOffset(1n << 96n, edge.edgeTick);
   const capacityInRaw = amountInForTargetSqrtPrice({ sqrtPriceX96, liquidity, targetSqrtP, tokenInIsToken0 });
   const capacity = capacityInRaw > 0 ? capacityInRaw : 0;
 
