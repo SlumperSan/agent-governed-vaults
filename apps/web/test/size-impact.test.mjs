@@ -251,3 +251,47 @@ test('sizeForecast measures capacity to the edge tick itself when the price sits
   const expectedDown = Number(liquidity) * (1 - 1 / sqrtP);
   assert.ok(Math.abs(down.capacityInRaw / expectedDown - 1) < 1e-6, `${down.capacityInRaw} vs ${expectedDown}`);
 });
+
+// L = 1,000,000 and 10 bps make the threshold exactly 1,000 units: 1,000 * 10,000 = 10 * 1,000,000.
+test('a liquidityNet step of exactly MATERIALITY_BPS is material, and one unit less is walked past', () => {
+  const at = findMaterialEdge({ liquidity: L, ticks: [{ tick: 60, liquidityNet: -1_000n }], direction: 1 });
+  assert.equal(at.edgeTick, 60);
+
+  const below = findMaterialEdge({ liquidity: L, ticks: [{ tick: 60, liquidityNet: -999n }], direction: 1 });
+  assert.equal(below.edgeTick, null);
+  assert.equal(below.ticksWalked, 1);
+  assert.equal(below.readFailed, false);
+});
+
+// An exact-in Uniswap v3 swap that ends exactly on an initialised tick crosses it, so a trade of
+// exactly the capacity is at the edge and gets no number. The edge is tick 0 (sqrtP == 1) and the
+// start is sqrtP 1/2 or 2, so both capacities are exact in float64:
+//   up, token1 in:   L * (1 - 1/2)     = 500,000
+//   down, token0 in: L * (1/1 - 1/2)   = 500,000
+// Price is sqrtP squared, which gives the expected move for one unit less.
+for (const c of [
+  {
+    name: 'up', direction: /** @type {const} */ (1), tokenInIsToken0: false, sqrtPriceX96: 1n << 95n,
+    impactOneBelow: (0.999999 ** 2 - 0.25) / 0.25,
+  },
+  {
+    name: 'down', direction: /** @type {const} */ (-1), tokenInIsToken0: true, sqrtPriceX96: 1n << 97n,
+    impactOneBelow: (4 - (1 / 0.999999) ** 2) / 4,
+  },
+]) {
+  test(`a trade ending exactly on the material tick renders no number, walking ${c.name}`, () => {
+    const forecast = (requestedAmountInRaw) => sizeForecast({
+      liquidity: L, sqrtPriceX96: c.sqrtPriceX96, direction: c.direction, tokenInIsToken0: c.tokenInIsToken0,
+      ticks: [{ tick: 0, liquidityNet: -500_000n }], requestedAmountInRaw,
+    });
+
+    const at = forecast(500_000);
+    assert.equal(at.capacityInRaw, 500_000);
+    assert.equal(at.pastEdge, true);
+    assert.equal(at.impactFrac, null);
+
+    const below = forecast(499_999);
+    assert.equal(below.pastEdge, false);
+    assert.ok(below.impactFrac !== null && Math.abs(below.impactFrac - c.impactOneBelow) < 1e-9, `${below.impactFrac}`);
+  });
+}
