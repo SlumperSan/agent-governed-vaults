@@ -36,7 +36,7 @@ import { loadSnapshot, resumeCursor, createSnapshotWriter, verifySnapshot, forma
 import { loggerFromEnv } from '../../oplog/src/logger.mjs';
 import { createHeartbeat, defaultHeartbeatDir } from '../../oplog/src/heartbeat.mjs';
 import { createShutdown } from '../../oplog/src/shutdown.mjs';
-import { resolveDurabilityOptions } from '../../oplog/src/durable.mjs';
+import { resolveDurabilityOptions, numberFromEnv } from '../../oplog/src/durable.mjs';
 
 /**
  * Parse + validate the indexer config from a raw env object. Pure and testable (no I/O).
@@ -49,10 +49,9 @@ export function resolveIndexerConfig(env) {
   if (missing.length) throw new Error(`indexer: missing required env: ${missing.join(', ')}`);
 
   // NaN fails every range comparison silently: `START_BLOCK=12,345` indexed from genesis unwarned.
-  const num = (k, d, min = 0) => {
-    if (env[k] == null || env[k] === '') return d;
-    const n = Number(env[k]);
-    if (!Number.isSafeInteger(n) || n < min) throw new Error(`indexer: ${k} must be a whole number >= ${min}, got '${env[k]}'`);
+  const num = (k, d, min = 0, max = Number.MAX_SAFE_INTEGER) => {
+    const n = numberFromEnv(env, k, d);
+    if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`indexer: ${k} must be a whole number from ${min} to ${max}, got '${env[k]}'`);
     return n;
   };
   const isAddr = (a) => /^0x[0-9a-fA-F]{40}$/.test(a);
@@ -87,7 +86,8 @@ export function resolveIndexerConfig(env) {
     if (!isAddr(a)) throw new Error(`indexer: ADAPTER_ADDRESSES contains a non-address entry: ${a}`);
   }
   const statePath = env.STATE_PATH || './data/indexer-state.json';
-  const pollIntervalMs = num('POLL_INTERVAL_MS', 12_000);
+  // 0 would poll with no delay, and a delay above 2^31-1 makes the timer fire after 1 ms.
+  const pollIntervalMs = num('POLL_INTERVAL_MS', 12_000, 1, 2_147_483_647);
   return {
     rpcUrl: env.RPC_URL,
     chainId: num('CHAIN_ID', 8453, 1),

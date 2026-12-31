@@ -48,9 +48,13 @@ export async function rotateBackups(path, keep) {
   // retry would otherwise push one more good backup off the end of the ring.
   const staged = `${backupPath(path, 1)}.tmp`;
   await copyFile(path, staged);                             // copy, never rename — see the header
-  await rm(backupPath(path, keep), { force: true });        // drop the oldest
-  for (let n = keep - 1; n >= 1; n -= 1) {                  // .2 → .3, .1 → .2
-    if (await statOrNull(backupPath(path, n))) await rename(backupPath(path, n), backupPath(path, n + 1));
+  // Shift only up to the first empty slot. An earlier rotation that stopped part-way leaves one, and
+  // shifting past it would drop the oldest copy while there was still room.
+  let free = 1;
+  while (free < keep && await statOrNull(backupPath(path, free))) free += 1;
+  await rm(backupPath(path, free), { force: true });        // drops the oldest if the ring is full
+  for (let n = free - 1; n >= 1; n -= 1) {                  // .2 → .3, .1 → .2
+    await rename(backupPath(path, n), backupPath(path, n + 1));
   }
   await rename(staged, backupPath(path, 1));
   return true;
@@ -114,14 +118,25 @@ export function createRotatingWriter({ path, backups = 0, backupIntervalMs = 0, 
 }
 
 /**
+ * A numeric env setting: `fallback` when unset or blank, otherwise `Number(value)` for the caller to
+ * range-check. Blank matters because `Number(' ')` is 0, not NaN.
+ * @param {Record<string,string|undefined>} env
+ * @param {string} key
+ * @param {number} fallback
+ */
+export function numberFromEnv(env, key, fallback) {
+  const raw = env[key];
+  return raw == null || raw.trim() === '' ? fallback : Number(raw);
+}
+
+/**
  * Resolve the durability knobs shared by the indexer and the canary. One pair of env vars for both
  * — compose feeds them a single .env, and two spellings of the same policy is a trap.
  * @param {Record<string,string|undefined>} [env]
  */
 export function resolveDurabilityOptions(env = {}) {
-  const num = (k, d) => (env[k] != null && env[k] !== '' ? Number(env[k]) : d);
-  const backups = num('SNAPSHOT_BACKUPS', 3);
-  const backupIntervalMs = num('SNAPSHOT_BACKUP_INTERVAL_MS', 300_000);
+  const backups = numberFromEnv(env, 'SNAPSHOT_BACKUPS', 3);
+  const backupIntervalMs = numberFromEnv(env, 'SNAPSHOT_BACKUP_INTERVAL_MS', 300_000);
   if (!Number.isInteger(backups) || backups < 0) throw new Error(`oplog: SNAPSHOT_BACKUPS must be a non-negative integer, got '${env.SNAPSHOT_BACKUPS}'`);
   if (!Number.isFinite(backupIntervalMs) || backupIntervalMs < 0) throw new Error(`oplog: SNAPSHOT_BACKUP_INTERVAL_MS must be a non-negative number, got '${env.SNAPSHOT_BACKUP_INTERVAL_MS}'`);
   return { backups, backupIntervalMs };

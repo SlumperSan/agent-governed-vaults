@@ -7,6 +7,7 @@ import { rm } from 'node:fs/promises';
 import { applyAll, apply, vaultView, leaderboard, queuedExitBacklog, modeFExitRateBps, memberPosition, emptyState } from '../src/projections.mjs';
 import { serializeState, deserializeState, saveSnapshot, loadSnapshot, resumeCursor } from '../src/store.mjs';
 import { createIndexerDaemon } from '../src/daemon.mjs';
+import { resolveIndexerConfig } from '../src/index-runner.mjs';
 
 const V = '0x' + '1'.repeat(40);
 const A = '0x' + 'a'.repeat(40);
@@ -414,4 +415,32 @@ test('a batch that throws part-way leaves the cursor and state where they were',
   } finally {
     await rm(path, { force: true });
   }
+});
+
+// A literal env object, so these run without reading any environment file.
+const CFG_ENV = {
+  RPC_URL: 'http://localhost:1',
+  FACTORY_ADDRESS: V, OPERATOR_REGISTRY_ADDRESS: V, SUBVAULT_REGISTRY_ADDRESS: V, GOVERNANCE_ADDRESS: V,
+};
+const NUMERIC = {
+  CHAIN_ID: ['chainId', 8453], START_BLOCK: ['startBlock', 0], CONFIRMATIONS: ['confirmations', 5],
+  BATCH_BLOCKS: ['batchBlocks', 2000], POLL_INTERVAL_MS: ['pollIntervalMs', 12_000],
+};
+
+test('a blank numeric env var takes the documented default, not 0', () => {
+  for (const [k, [field, fallback]] of Object.entries(NUMERIC)) {
+    for (const blank of ['', ' ', '\t']) {
+      assert.equal(resolveIndexerConfig({ ...CFG_ENV, [k]: blank })[field], fallback, `${k}=${JSON.stringify(blank)}`);
+    }
+  }
+});
+
+test('negative, fractional and out-of-range numeric env vars are config errors', () => {
+  const bad = Object.keys(NUMERIC).flatMap((k) => [[k, '-1'], [k, '1.5']]);
+  bad.push(['CHAIN_ID', '0'], ['BATCH_BLOCKS', '0'], ['POLL_INTERVAL_MS', '0'], ['POLL_INTERVAL_MS', '2147483648']);
+  for (const [k, value] of bad) {
+    assert.throws(() => resolveIndexerConfig({ ...CFG_ENV, [k]: value }), new RegExp(`${k} must be`), `${k}=${value}`);
+  }
+  assert.equal(resolveIndexerConfig({ ...CFG_ENV, CONFIRMATIONS: '0' }).confirmations, 0);
+  assert.equal(resolveIndexerConfig({ ...CFG_ENV, POLL_INTERVAL_MS: '2147483647' }).pollIntervalMs, 2_147_483_647);
 });

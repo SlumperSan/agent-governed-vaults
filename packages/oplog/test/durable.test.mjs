@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rm, mkdir, mkdtemp, readFile, readdir, writeFile, stat } from 'node:fs/promises';
-import { createRotatingWriter, rotateBackups, atomicWriteFile, listBackups, backupPath, resolveDurabilityOptions } from '../src/durable.mjs';
+import { createRotatingWriter, rotateBackups, atomicWriteFile, listBackups, backupPath, resolveDurabilityOptions, numberFromEnv } from '../src/durable.mjs';
 
 const tmp = () => mkdtemp(join(tmpdir(), 'durable-'));
 const read = (p) => readFile(p, 'utf8');
@@ -153,6 +153,8 @@ test('resolveDurabilityOptions: defaults, overrides, and rejected nonsense', () 
   assert.deepEqual(resolveDurabilityOptions({ SNAPSHOT_BACKUPS: '0', SNAPSHOT_BACKUP_INTERVAL_MS: '60000' }), { backups: 0, backupIntervalMs: 60_000 });
   assert.throws(() => resolveDurabilityOptions({ SNAPSHOT_BACKUPS: '-1' }), /non-negative integer/);
   assert.throws(() => resolveDurabilityOptions({ SNAPSHOT_BACKUPS: 'three' }), /non-negative integer/);
+  assert.throws(() => resolveDurabilityOptions({ SNAPSHOT_BACKUPS: '1.5' }), /non-negative integer/);
+  assert.throws(() => resolveDurabilityOptions({ SNAPSHOT_BACKUP_INTERVAL_MS: '-1' }), /non-negative number/);
   assert.throws(() => resolveDurabilityOptions({ SNAPSHOT_BACKUP_INTERVAL_MS: 'soon' }), /non-negative number/);
 });
 
@@ -164,6 +166,30 @@ test('a failing copy leaves every existing backup in place', async () => {
     for (const n of [1, 2, 3]) await writeFile(backupPath(path, n), `good-${n}`);
     for (let i = 0; i < 3; i += 1) await assert.rejects(rotateBackups(path, 3));
     for (const n of [1, 2, 3]) assert.equal(await readFile(backupPath(path, n), 'utf8'), `good-${n}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('numberFromEnv: unset or blank takes the fallback, never 0', () => {
+  for (const env of [{}, { N: '' }, { N: ' ' }, { N: ' \t\n' }]) assert.equal(numberFromEnv(env, 'N', 5), 5, JSON.stringify(env));
+  assert.equal(numberFromEnv({ N: '0' }, 'N', 5), 0);
+  assert.equal(numberFromEnv({ N: ' 7 ' }, 'N', 5), 7);
+  assert.deepEqual(resolveDurabilityOptions({ SNAPSHOT_BACKUPS: ' ', SNAPSHOT_BACKUP_INTERVAL_MS: ' ' }), { backups: 3, backupIntervalMs: 300_000 });
+});
+
+test('a gap left by an interrupted rotation is filled before anything is dropped', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ring-gap-'));
+  try {
+    const path = join(dir, 'state.json');
+    await writeFile(path, 'current');
+    for (const n of [2, 3]) await writeFile(backupPath(path, n), `good-${n}`);
+    await rotateBackups(path, 3);
+    assert.deepEqual(await Promise.all([1, 2, 3].map((n) => read(backupPath(path, n)))), ['current', 'good-2', 'good-3']);
+    await rm(backupPath(path, 2));
+    await writeFile(path, 'later');
+    await rotateBackups(path, 3);
+    assert.deepEqual(await Promise.all([1, 2, 3].map((n) => read(backupPath(path, n)))), ['later', 'current', 'good-3']);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
