@@ -35,8 +35,8 @@ async function submit(/** @type {'Deposit' | 'Exit'} */ flow, /** @type {string}
 }
 
 for (const [flow, unit] of /** @type {const} */ ([['Deposit', 10n ** 6n], ['Exit', 10n ** 18n]])) {
-  test(`amount input: ${flow.toLowerCase()} refuses a comma and sends nothing`, async () => {
-    for (const typed of ['1,5', '1,500', '1,500.00', '1.500,00']) {
+  test(`amount input: ${flow.toLowerCase()} refuses a comma or underscore and sends nothing`, async () => {
+    for (const typed of ['1,5', '1,500', '1,500.00', '1.500,00', '1_5', '1__2', '1._5']) {
       assert.deepEqual(await submit(flow, typed), { error: 'Digits and one decimal point only.', sent: null }, `'${typed}'`);
     }
     assert.deepEqual(await submit(flow, '1500.00'), { error: null, sent: 1500n * unit });

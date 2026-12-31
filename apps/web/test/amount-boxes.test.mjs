@@ -62,15 +62,15 @@ const BOXES = /** @type {const} */ ([
 ]);
 
 for (const [box, show, errId, act] of BOXES) {
-  test(`${box} box: a comma shows the message and Continue stays blocked`, () => {
-    for (const typed of ['1,5', '1,500', '1,500.00', '1.500,00']) {
+  test(`${box} box: a comma or underscore shows the message and Continue stays blocked`, () => {
+    for (const typed of ['1,5', '1,500', '1,500.00', '1.500,00', '1_5', '1__2', '1._5']) {
       const { body, acts } = show(typed);
       assert.ok(body.includes(`<span class="err" id="${errId}">${MESSAGE}</span>`), `'${typed}' shows no message`);
       assert.match(acts, new RegExp(`data-act="${act}" disabled>Continue<`), `'${typed}' leaves Continue armed`);
     }
   });
 
-  test(`${box} box: an amount without a comma is accepted`, () => {
+  test(`${box} box: digits and one decimal point are accepted`, () => {
     for (const typed of ['1.5', '1500', '1500.00']) {
       const { body, acts } = show(typed);
       assert.ok(!body.includes(`id="${errId}"`), `'${typed}' shows an error`);

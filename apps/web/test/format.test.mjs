@@ -142,14 +142,14 @@ test('USDC_SCALAR matches the contract usdcScalar (WAD/USDC)', () => {
   assert.equal(USDC_SCALAR, 10n ** 12n);
 });
 
-test('parseUnits refuses every comma, thousands separators included', () => {
+test('parseUnits refuses every comma and underscore, thousands separators included', () => {
   const refused = { ok: false, error: 'Digits and one decimal point only.' };
-  for (const bad of ['1,5', '1,500', '1,500.00', '1.500,00', '0,5', '1,000', '1,234,567.5', '1,5_00', '1,', ',5', ',']) {
+  for (const bad of ['1,5', '1,500', '1,500.00', '1.500,00', '0,5', '1,000', '1,234,567.5', '1,5_00', '1,', ',5', ',', '1_5', '1__2', '1._5', '1_000', '_1', '1_', '_', '1 5']) {
     assert.deepEqual(parseUnits(bad), refused, `'${bad}' at 6 decimals`);
     assert.deepEqual(parseUnits(bad, 18, { unit: 'Share' }), refused, `'${bad}' at 18 decimals`);
   }
   for (const [good, value] of /** @type {const} */ ([
-    ['1500', 1_500_000_000n], ['1500.00', 1_500_000_000n], ['1.5', 1_500_000n], ['1_000', 1_000_000_000n], [' 1.5 ', 1_500_000n],
+    ['1500', 1_500_000_000n], ['1500.00', 1_500_000_000n], ['1.5', 1_500_000n], [' 1.5 ', 1_500_000n],
   ])) {
     assert.deepEqual(parseUnits(good), { ok: true, value }, `'${good}'`);
   }
